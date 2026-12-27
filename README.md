@@ -98,7 +98,11 @@ bundle exec testsift explain --not-run 'applies the local price'
 
 Use `bundle exec testsift doctor` to check your setup.
 See the [configuration recipes](COOKBOOK.md) for Rails, SimpleCov, and
-parallel workers. To reuse results between CI jobs, [cache `testsift_cache/`](docs/CI_RECIPES.md).
+parallel workers.
+
+To reuse results between CI jobs, [cache `testsift_cache/`](docs/CI_RECIPES.md).
+If you set `TESTSIFT_REMOTE_CACHE_URI`, call `remote_cache_uri` without
+arguments inside `TestSift.configure` in `.testsift`.
 
 ## Maintenance
 
