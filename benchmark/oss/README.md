@@ -10,13 +10,14 @@ Start with RuboCop on Linux or macOS.
 
    ```sh
    task benchmark:oss -- --projects rubocop --suite smoke --tracers testsift,rspec-tracer --repetitions 1
-   task benchmark:oss -- --projects rubocop,mastodon,discourse --output tmp/oss/corpus
+   task benchmark:oss -- --projects rubocop,mastodon,discourse --suite smoke --output tmp/oss/corpus
    task benchmark:oss -- --help
    ```
 
 Use a dedicated `--workdir` outside this repository with no hidden directories.
 The default is `/var/tmp/testsift-oss`. The runner reuses clones and bundles
-and clears tracer output before each run.
+and clears tracer output before each run. It ignores personal Bundler settings.
+Larger RuboCop suites can lose examples and exit 1 [#54](https://github.com/salasebas/testsift/issues/54).
 To replay a run, repeat its command with the same TestSift revision or release,
 a new output directory and `--lockfiles tmp/oss/corpus/metadata.json`.
 
@@ -26,7 +27,8 @@ Discourse needs `psql` and defaults to serial RSpec. Turbo also needs
 `redis-server` on PATH and one free port per worker starting at 10001.
 Use `--runner turbo` to check parallel execution, including the multisite process.
 Both released tracers can lose worker caches [#55](https://github.com/salasebas/testsift/issues/55).
-Stop the services after use with `docker compose -f benchmark/oss/services.yml stop`.
+The runner requires free ports and stops its services on exit. After an interrupted
+run, use `docker compose -f benchmark/oss/services.yml stop` if needed.
 
 ## Read the report
 

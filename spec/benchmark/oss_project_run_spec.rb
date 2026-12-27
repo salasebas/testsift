@@ -44,7 +44,10 @@ RSpec.describe OSSBenchmark do
     let(:overrides) do
       %w[DATABASE_URL PRIMARY_DATABASE_URL REDIS_URL PGHOST PGPORT RAILS_DB http_proxy XDG_CONFIG_HOME]
     end
-    let(:spec) { { 'name' => 'app', 'ruby' => RUBY_VERSION, 'env' => { 'PGHOST' => '127.0.0.1' } } }
+    let(:spec) do
+      { 'name' => 'app', 'ruby' => RUBY_VERSION, 'env' => { 'PGHOST' => '127.0.0.1' }, 'requires' => [],
+        'services' => [] }
+    end
     let(:workspace) { described_class.new(spec, runner: { 'workers' => 1 }, workdir: 'tmp', gem_source: '', log: nil) }
 
     around do |example|
@@ -68,17 +71,34 @@ RSpec.describe OSSBenchmark do
     end
 
     def parallel_workspace(port)
-      spec = { 'name' => 'app', 'ruby' => RUBY_VERSION, 'requires' => [] }
       runner = { 'workers' => 1, 'redis_port_base' => port - 1 }
       described_class.new(spec, runner: runner, workdir: 'tmp', gem_source: '', log: nil)
     end
 
-    %w[127.0.0.1 0.0.0.0].each do |host|
-      it "refuses a worker port already in use on #{host}", :aggregate_failures do
-        TCPServer.open(host, 0) do |server|
-          port = server.addr[1]
-          expect { parallel_workspace(port).prepare(lockfile_replay: nil) }.to raise_error(/port #{port}/)
-          expect(server.accept_nonblock(exception: false)).to eq(:wait_readable)
+    def with_listener(host)
+      address = Addrinfo.tcp(host, 0)
+      Socket.open(address.afamily, :STREAM) do |socket|
+        socket.setsockopt(:IPV6, :V6ONLY, 1) if address.ipv6?
+        socket.bind(address)
+        socket.listen(1)
+        yield socket, socket.local_address.ip_port
+      end
+    rescue Errno::EAFNOSUPPORT, Errno::EPROTONOSUPPORT, Errno::EADDRNOTAVAIL
+      raise unless address.ipv6?
+
+      skip 'IPv6 unavailable'
+    end
+
+    def expect_busy_port(project, port)
+      expect { project.prepare(lockfile_replay: nil) }.to raise_error(OSSBenchmark::SetupError, /port #{port}/)
+    end
+
+    %w[127.0.0.1 0.0.0.0 ::1 ::].each do |host|
+      it "rejects occupied service and worker ports on #{host} before setup", :aggregate_failures do
+        with_listener(host) do |socket, port|
+          allow(workspace).to receive(:service_ports).and_return([port])
+          [workspace, parallel_workspace(port)].each { |project| expect_busy_port(project, port) }
+          expect(socket.accept_nonblock(exception: false)).to eq(:wait_readable)
         end
       end
     end

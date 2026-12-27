@@ -4,6 +4,7 @@ require 'digest'
 require 'fileutils'
 require 'open3'
 require 'socket'
+require 'yaml'
 
 module OSSBenchmark
   TRACERS = {
@@ -23,6 +24,8 @@ module OSSBenchmark
   class SetupError < StandardError; end
 
   class Workspace
+    SERVICES = File.join(__dir__, 'services.yml')
+
     attr_reader :name, :spec, :path, :ruby_bin, :log
 
     def initialize(spec, runner:, workdir:, gem_source:, log:)
@@ -79,7 +82,7 @@ module OSSBenchmark
 
     def prepare(lockfile_replay:)
       check_tools
-      verify_worker_ports
+      verify_ports
       timings = {}
       timings[:checkout] = timed { checkout }
       timings[:gems] = timed { install_gems(lockfile_replay) }
@@ -87,7 +90,7 @@ module OSSBenchmark
       (spec.fetch('setup') + @runner.fetch('setup', [])).each_with_index do |step, index|
         next if step['creates'] && File.exist?(File.join(@path, step.fetch('creates')))
 
-        verify_worker_ports
+        verify_ports
         timings[:"setup_#{index}"] = timed { run(*step.fetch('run')) }
       end
       remember
@@ -95,19 +98,41 @@ module OSSBenchmark
       timings
     end
 
-    def verify_worker_ports
+    def verify_ports
+      service_ports.each { |port| check_port(port, ipv4: !@started_services) }
       base = @runner['redis_port_base']
       return unless base
 
-      1.upto(@workers) do |worker|
-        %w[127.0.0.1 0.0.0.0].each do |host|
-          Socket.open(:INET, :STREAM) do |socket|
-            socket.setsockopt(:SOCKET, :REUSEADDR, 1)
-            socket.bind(Socket.sockaddr_in(base + worker, host))
-          end
+      1.upto(@workers) { |worker| check_port(base + worker) }
+    end
+
+    def service_ports
+      @service_ports ||= spec.fetch('services').flat_map do |service|
+        YAML.safe_load_file(SERVICES).fetch('services').fetch(service).fetch('ports').map do |mapping|
+          Integer(mapping.split(':').fetch(1))
         end
-      rescue SystemCallError => e
-        raise SetupError, "#{name}: Redis worker port #{base + worker} unavailable: #{e.message}"
+      end
+    end
+
+    def check_port(port, ipv4: true)
+      %w[127.0.0.1 0.0.0.0].each { |host| check_bind(host, port) } if ipv4
+      %w[::1 ::].each { |host| check_ipv6(host, port) }
+    rescue SystemCallError => e
+      raise SetupError, "#{name}: port #{port} unavailable: #{e.message}"
+    end
+
+    def check_ipv6(host, port)
+      check_bind(host, port)
+    rescue Errno::EAFNOSUPPORT, Errno::EPROTONOSUPPORT, Errno::EADDRNOTAVAIL
+      nil
+    end
+
+    def check_bind(host, port)
+      address = Addrinfo.tcp(host, port)
+      Socket.open(address.afamily, :STREAM) do |socket|
+        socket.setsockopt(:IPV6, :V6ONLY, 1) if address.ipv6?
+        socket.setsockopt(:SOCKET, :REUSEADDR, 1)
+        socket.bind(address)
       end
     end
 
@@ -217,14 +242,29 @@ module OSSBenchmark
       endpoint = run('docker', 'context', 'inspect', '--format', '{{.Endpoints.docker.Host}}').strip
       raise SetupError, "#{name}: database services require local Docker" unless endpoint.start_with?('unix://')
 
-      run('docker', 'compose', '-f', File.join(__dir__, 'services.yml'), '-p', 'testsift-oss', 'up', '-d', '--wait',
-          *services, chdir: __dir__)
+      @service_lock = File.open(SERVICES)
+      unless @service_lock.flock(File::LOCK_EX | File::LOCK_NB) && compose('ps', '-q', *services).strip.empty?
+        raise SetupError, "#{name}: benchmark services already in use"
+      end
+
+      verify_ports
+      @started_services = true
+      compose('up', '-d', '--wait', *services)
+    end
+
+    def stop_services
+      compose('stop', *spec.fetch('services')) if @started_services
+    ensure
+      @service_lock&.close
+    end
+
+    def compose(*args)
+      run('docker', 'compose', '-f', SERVICES, '-p', 'testsift-oss', *args, chdir: __dir__)
     end
 
     def service_images
       spec.fetch('services').to_h do |service|
-        container = run('docker', 'compose', '-f', File.join(__dir__, 'services.yml'), '-p', 'testsift-oss',
-                        'ps', '-q', service, chdir: __dir__).strip
+        container = compose('ps', '-q', service).strip
         [service, run('docker', 'inspect', '--format', '{{.Config.Image}} {{.Image}}', container, chdir: __dir__).strip]
       end
     end

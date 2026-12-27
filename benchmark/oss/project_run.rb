@@ -197,7 +197,7 @@ module OSSBenchmark
     end
 
     def invoke(kase, tracer, variant, directory)
-      @workspace.verify_worker_ports
+      @workspace.verify_ports
       env = { 'RUBYOPT' => "-r#{BOOT}", 'OSS_RESULTS' => File.join(directory, 'results'),
               'OSS_TRACER' => tracer, 'OSS_COVERAGE' => kase == 'coverage_control' ? COVERAGE_MODES : nil }
       sample_env = @workspace.sample_env(directory, env)

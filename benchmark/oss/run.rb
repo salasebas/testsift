@@ -136,6 +136,8 @@ module OSSBenchmark
       metadata[:projects][name] = project_metadata(spec, workspace, setup)
       write_json('metadata.json', metadata)
       project.execute { |row| record(row) }
+    ensure
+      workspace&.stop_services
     end
 
     def record(row)
