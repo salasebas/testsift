@@ -4,6 +4,9 @@ name: lint-and-specs
 on:
   workflow_call:
     inputs:
+      run_tests:
+        type: boolean
+        default: true
       # Per-subject mutation gating. Caller (ci.yml) computes
       # these from the PR diff; defaults true so non-PR / fallback
       # callers run every gate. Cross-cutting safety net (Gemfile /
@@ -43,6 +46,8 @@ jobs:
         uses: actions/checkout@v7
       - name: Setup
         uses: ./.github/actions/setup
+        with:
+          tools: 'true'
       - name: Lint — Ruby
         run: task lint:ruby
       - name: Lint — Actions
@@ -67,6 +72,8 @@ jobs:
         uses: actions/checkout@v7
       - name: Setup
         uses: ./.github/actions/setup
+        with:
+          tools: 'true'
       - name: Security — bundle-audit
         run: task security:bundle-audit
       - name: Security — npm audit (HTML reporter)
@@ -76,6 +83,7 @@ jobs:
         run: task security:trivy
 
   test-unit:
+    if: inputs.run_tests
     name: test-unit
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -104,6 +112,7 @@ jobs:
           include-hidden-files: true
 
   test-edge-cases:
+    if: inputs.run_tests
     name: test-edge-cases
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -132,6 +141,7 @@ jobs:
   # it shares the rails_app fixture's bundle prep with the existing
   # `test:features:rails*` steps.
   test-regressions-plain:
+    if: inputs.run_tests
     name: test-regressions-plain
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -152,6 +162,7 @@ jobs:
           include-hidden-files: true
 
   test-fuzz:
+    if: inputs.run_tests
     name: test-fuzz
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -186,7 +197,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     needs: [test-unit, test-edge-cases, test-regressions-plain]
-    if: always()
+    if: always() && inputs.run_tests
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -207,6 +218,7 @@ jobs:
           token: ${{ secrets.CODECOV_TOKEN }}
 
   test-mutation-smoke:
+    if: inputs.run_tests
     name: test-mutation-smoke
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -567,6 +579,7 @@ jobs:
         run: task test:mutation:cli
 
   test-integration-remote:
+    if: inputs.run_tests
     name: test-integration-remote
     runs-on: ubuntu-latest
     timeout-minutes: 20

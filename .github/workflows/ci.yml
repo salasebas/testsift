@@ -47,35 +47,9 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          # Per-subject mutation flags. When a PR's diff doesn't
-          # touch a subject's lib/+spec/ surface, that subject's
-          # mutation gate is skipped on the per-PR run — same coverage
-          # signal still runs at merge-to-testsift (full-matrix path) and
-          # weekly. The flags are bash booleans converted to 'true' /
-          # 'false' strings at output time so lint-and-specs.yml's
-          # workflow_call inputs can consume them as YAML booleans.
-          # Cross-cutting safety net (rolled in below): touching
-          # Gemfile / Gemfile.lock / .ruby-version / Taskfile.yml /
-          # lib/testsift.rb / .github/workflows/* OR the
-          # gemspec OR multiple subjects flips ALL subject flags
-          # to true so a refactor that ripples across subjects can't
-          # silently miss any one of them.
-          MUT_TRACKER=0; MUT_STORAGE=0; MUT_RSPEC=0; MUT_TOP_LEVEL=0
+          MUT_TRACKER=0; MUT_STORAGE=0; MUT_RSPEC=0; MUT_TOP_LEVEL=0; MUT_CLI=0
           MUT_FORCE_ALL=0
-          # Multi-tier granularity: gate the rails fixture cell
-          # (the `rails:` job in full-matrix.yml) on tier=test as well
-          # as tier=build, so spec-only PRs that touch the rails
-          # fixture paths still run the full Rails matrix. Without
-          # this, a spec/fixtures/rails_app edit in a docs-only PR
-          # would skip full-matrix entirely.
           RUN_RAILS=0
-
-          if [ "$EVENT" = "pull_request" ]; then
-            FILES=$(git diff --name-only "$BASE_SHA".."$HEAD_SHA")
-          else
-            # push to testsift / workflow_dispatch: always run everything.
-            FILES=""
-          fi
 
           if [ "$EVENT" != "pull_request" ]; then
             {
@@ -91,22 +65,7 @@ jobs:
             exit 0
           fi
 
-          if [ -z "$FILES" ]; then
-            # tier=skip skips lint-and-specs entirely — flag values
-            # don't matter, but we emit 'false' for diagnostic clarity.
-            {
-              echo "tier=skip"
-              echo "mut_tracker=false"
-              echo "mut_storage=false"
-              echo "mut_rspec=false"
-              echo "mut_top_level=false"
-              echo "mut_cli=false"
-              echo "run_rails=false"
-            } >> "$GITHUB_OUTPUT"
-            echo "No changed files: tier=skip"
-            exit 0
-          fi
-
+          FILES=$(git diff --no-renames --name-only "$BASE_SHA"..."$HEAD_SHA")
           TIER="skip"
 
           while IFS= read -r f; do
@@ -139,7 +98,7 @@ jobs:
             # could ripple across multiple subjects without showing
             # up in any subject's lib/+spec/ surface directly.
             case "$f" in
-              Gemfile|Gemfile.lock|.ruby-version|.tool-versions|Taskfile.yml|*.gemspec|lib/testsift.rb|.github/workflows/*|.github/actions/*)
+              Gemfile|Gemfile.lock|.ruby-version|.tool-versions|Taskfile.yml|taskfiles/test-mutation.yml|*.gemspec|lib/testsift.rb)
                 MUT_FORCE_ALL=1
                 ;;
             esac
@@ -152,7 +111,10 @@ jobs:
             # otherwise a fixture edit silently skips the only signal
             # that exercises it across the matrix.
             case "$f" in
-              spec/fixtures/rails_app/*|spec/integration/rails_app_spec.rb|spec/integration/narrow_ar_schema_spec.rb|spec/support/fixture_bundle_helper.rb)
+              spec/fixtures/rails_app/*|spec/support/fixture_bundle_helper.rb|\
+              spec/integration/rails_app_spec.rb|spec/integration/coverage_json_round_trip_spec.rb|\
+              spec/integration/narrow_ar_schema_spec.rb|spec/integration/wide_ar_schema_*_spec.rb|\
+              spec/regressions/template_change_invalidates_dependents_spec.rb)
                 RUN_RAILS=1
                 ;;
             esac
@@ -161,10 +123,17 @@ jobs:
               *.md|LICENSE|.gitignore|CODEOWNERS|readme_files/*|.github/FUNDING.yml|.github/ISSUE_TEMPLATE/*)
                 # skip-tier files — don't upgrade TIER
                 ;;
-              lib/*|*.gemspec|bin/*|benchmark/*|.ruby-version|.tool-versions|Taskfile.yml|.github/workflows/*)
-                # lib/ proper, version/tool pins, OR the CI definition itself —
-                # the matrix must run when any of these change because they all
-                # influence what the matrix does.
+              .github/workflows/ci.yml|.github/workflows/lint-and-specs.yml|.github/workflows/full-matrix.yml|.github/actions/*)
+                TIER="build"
+                MUT_FORCE_ALL=1
+                ;;
+              .github/workflows/*)
+                if [ "$TIER" = "skip" ]; then
+                  TIER="lint"
+                fi
+                ;;
+              lib/*|*.gemspec|bin/*|benchmark/*|.ruby-version|.tool-versions|Taskfile.yml|\
+              taskfiles/test.yml|taskfiles/test-features.yml|taskfiles/fixtures.yml|taskfiles/benchmark.yml|spec/integration/parallel_tests_spec.rb)
                 TIER="build"
                 ;;
               Gemfile|Gemfile.lock|.rubocop.yml|.yamllint.yml|.rspec|trivy.yaml)
@@ -172,15 +141,9 @@ jobs:
                   TIER="validate"
                 fi
                 ;;
-              spec/*|features/*|support/*)
+              *)
                 if [ "$TIER" != "build" ] && [ "$TIER" != "validate" ]; then
                   TIER="test"
-                fi
-                ;;
-              *)
-                # any other file (scripts, config, unclassified) — at least lint.
-                if [ "$TIER" = "skip" ]; then
-                  TIER="lint"
                 fi
                 ;;
             esac
@@ -227,6 +190,7 @@ jobs:
     if: ${{ needs.tier.outputs.tier != 'skip' }}
     uses: ./.github/workflows/lint-and-specs.yml
     with:
+      run_tests: ${{ needs.tier.outputs.tier != 'lint' }}
       mut_tracker: ${{ needs.tier.outputs.mut_tracker == 'true' }}
       mut_storage: ${{ needs.tier.outputs.mut_storage == 'true' }}
       mut_rspec: ${{ needs.tier.outputs.mut_rspec == 'true' }}
@@ -236,7 +200,7 @@ jobs:
 
   full-matrix:
     name: full-matrix
-    needs: [tier, lint-and-specs]
+    needs: tier
     # tier=build runs the full matrix; tier=test + run_rails=true
     # runs full-matrix in 'rails-only' mode (just the rails fixture
     # cell + matrix-config dep). The mode input gates non-rails jobs

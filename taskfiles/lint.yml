@@ -21,6 +21,7 @@ tasks:
     # Empty -pyflakes disables the Python lint pass we don't install.
     cmds:
       - bin/actionlint -shellcheck=./bin/shellcheck -pyflakes=
+      - ruby scripts/check_ci.rb
 
   lint:shell:
     desc: Lint shell scripts
