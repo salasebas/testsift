@@ -68,10 +68,11 @@ module TestSift
       # Internal helper for the tracer pipeline.
       # @api private
       def self.active?
-        return false if ::ENV.fetch('TEST_ENV_NUMBER', nil).nil?
-        return false if ::ENV.fetch('PARALLEL_TEST_GROUPS', nil).nil?
+        ::ENV.key?('TEST_ENV_NUMBER') && ::ENV.key?('PARALLEL_TEST_GROUPS')
+      end
 
-        true
+      def self.uncoordinated_worker?
+        ::ENV.key?('TEST_ENV_NUMBER') && !::ENV.key?('PARALLEL_TEST_GROUPS')
       end
 
       # Narrator = first process. TEST_ENV_NUMBER is either '' or '1'

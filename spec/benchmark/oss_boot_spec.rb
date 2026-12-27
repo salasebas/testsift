@@ -26,8 +26,9 @@ RSpec.describe OSSBenchmark::Boot, if: RUBY_ENGINE == 'ruby' && RUBY_PLATFORM.ma
 
   after { FileUtils.rm_rf(root) }
 
-  def telemetry(tracer)
+  def telemetry(tracer, worker: nil)
     env = { 'RUBYOPT' => "-r#{boot}", 'OSS_RESULTS' => results, 'OSS_TRACER' => tracer,
+            'TEST_ENV_NUMBER' => worker, 'PARALLEL_TEST_GROUPS' => nil,
             'BUNDLE_GEMFILE' => File.expand_path('../../Gemfile', __dir__), 'TESTSIFT_DISABLE' => nil }
     Open3.capture2e(env, 'bundle', 'exec', 'rspec', '--tag', '~skip_me', 'sample_spec.rb', chdir: root)
     files = Dir[File.join(results, 'process.*.json')]
@@ -84,5 +85,11 @@ RSpec.describe OSSBenchmark::Boot, if: RUBY_ENGINE == 'ruby' && RUBY_PLATFORM.ma
                                              'selection_seconds' => be_positive,
                                              'identities' => have_attributes(size: 3),
                                              'examples' => have_attributes(size: 3))
+  end
+
+  it 'records executed examples when TestSift declines to trace a worker', :aggregate_failures do
+    worker = telemetry('testsift', worker: '2')
+    expect(worker).to include('tracer_started' => false, 'finished' => true, 'examples' => have_attributes(size: 3))
+    expect(worker).not_to have_key('selection_seconds')
   end
 end

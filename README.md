@@ -59,6 +59,11 @@ suite, use this command.
 TESTSIFT_RUN_ALL_EXAMPLES=true bundle exec rspec
 ```
 
+For parallel runs, use [`parallel_rspec`](COOKBOOK.md#run-parallel-workers).
+If a worker sets `TEST_ENV_NUMBER` without `PARALLEL_TEST_GROUPS`, TestSift
+warns and disables tracing for that worker. RSpec runs all assigned examples
+and leaves the shared cache and reports untouched.
+
 ## When selection can miss a test
 
 TestSift can miss file reads in another process and branches that depend
