@@ -1,12 +1,10 @@
 ---
 name: Setup
-description: >-
-  Install Ruby + Node + Task + out-of-bundle tools (actionlint,
-  shellcheck, yamllint, trivy, bundler-audit) + HTML reporter npm
-  deps. Used by every parallel job in lint-and-specs.yml; underlying
-  caches (setup-ruby bundler-cache, setup-node npm cache, explicit
-  Task tool-cache, explicit out-of-bundle tools cache on Taskfile.yml
-  + .tool-versions) keep per-job warm-up under ~30 s.
+description: Set up Ruby, Bundler and Task.
+inputs:
+  tools:
+    description: Install lint and security tools and HTML reporter dependencies.
+    default: 'false'
 
 runs:
   using: composite
@@ -19,6 +17,7 @@ runs:
         bundler-cache: true
 
     - name: Setup Node
+      if: inputs.tools == 'true'
       uses: actions/setup-node@v6
       with:
         node-version: '20'
@@ -61,6 +60,7 @@ runs:
         repo-token: ${{ github.token }}
 
     - name: Cache out-of-bundle tools
+      if: inputs.tools == 'true'
       uses: actions/cache@v5
       with:
         path: |
@@ -81,13 +81,16 @@ runs:
           tools-${{ runner.os }}-
 
     - name: Install tools
+      if: inputs.tools == 'true'
       run: task install:tools
       shell: bash
 
     - name: Ensure tool paths
+      if: inputs.tools == 'true'
       run: echo "$(pwd)/bin" >> "$GITHUB_PATH"
       shell: bash
 
     - name: Install — HTML reporter npm deps
+      if: inputs.tools == 'true'
       run: task reporters:html:install
       shell: bash
