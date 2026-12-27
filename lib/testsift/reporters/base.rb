@@ -13,9 +13,7 @@ module TestSift
     #
     #   - `generate` - subclass must implement; emits the reporter's
     #     output format (JSON file, terminal lines, HTML etc.)
-    #   - `no_op?` - true when the run had zero tracked examples; the
-    #     Registry checks this before calling `generate` so empty runs
-    #     don't litter the report_dir with empty artifacts.
+    #   - `no_op?` - true when there are no examples to report.
     #
     # `initialize` accepts `**opts` so custom reporters can take
     # constructor args via `config.add_reporter MyReporter, color: false`.
@@ -46,6 +44,12 @@ module TestSift
       # @return [Hash] reporter-specific options.
       attr_reader :snapshot, :report_dir, :run_metadata, :logger, :options
 
+      # @api private
+      def self.empty_snapshot?(snapshot)
+        snapshot.nil? || snapshot.all_examples.nil? ||
+          (snapshot.all_examples.empty? && snapshot.duplicate_examples.empty?)
+      end
+
       # @param snapshot [TestSift::Storage::Snapshot] the finalized
       #   per-run snapshot (`nil` only on early-abort paths)
       # @param report_dir [String] absolute path the reporter should
@@ -73,14 +77,9 @@ module TestSift
         raise NotImplementedError, "#{self.class}#generate must be implemented"
       end
 
-      # Registry skips `generate` when this returns true so empty runs
-      # do not produce empty artifacts.
-      #
-      # @return [Boolean]
+      # @return [Boolean] whether the run has no examples to report.
       def no_op?
-        snapshot.nil? ||
-          snapshot.all_examples.nil? ||
-          snapshot.all_examples.empty?
+        Base.empty_snapshot?(snapshot)
       end
     end
   end

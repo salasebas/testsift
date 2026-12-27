@@ -12,8 +12,6 @@ module TestSift
     # then chains to `super`. Every callback is no-op when either:
     #   - the engine isn't set up (start never called, graceful degrade)
     #   - the example carries no `:testsift_example_id` metadata
-    #     (it was partitioned into `ignore_spec_files` by RunnerHook, so
-    #     the tracer treats it as invisible)
     #
     # The per-example coverage peek+diff sequence (peek before, peek
     # after) runs through Engine#example_started + Engine#example_finished
@@ -24,8 +22,8 @@ module TestSift
     module ReporterHook
       # Internal method on the tracer pipeline.
       # @api private
-      def example_started(_example)
-        TestSift.engine&.example_started
+      def example_started(example)
+        TestSift.engine&.example_started if example.metadata[:testsift_example_id]
 
         super
       end

@@ -130,6 +130,42 @@ RSpec.describe TestSift::Reporters::Registry do
     end
   end
 
+  describe 'duplicate warnings' do
+    let(:configuration) { fake_config(reporters: [[:json, {}]]) }
+
+    before do
+      snapshot.duplicate_examples = {
+        'dup-id' => [
+          { file_name: 'spec/user_spec.rb', line_number: 6, full_description: 'User is valid' },
+          { rerun_file_name: 'spec/a_spec.rb', rerun_line_number: 9,
+            file_name: 'spec/support/shared.rb', line_number: 99, description: 'shared example' }
+        ]
+      }
+    end
+
+    it 'names each example once and prefers the rerun location' do
+      configuration.define_singleton_method(:fail_on_duplicates) { true }
+      described_class.new(configuration: configuration).emit_all(
+        snapshot: snapshot, report_dir: report_dir, run_metadata: run_metadata
+      )
+
+      expect(logger).to have_received(:warn).once.with(
+        a_string_including('2 duplicate example(s) across 1 identity hash(es)', 'dup-id',
+                           'spec/user_spec.rb:6 User is valid', 'spec/a_spec.rb:9 shared example',
+                           'distinct descriptions')
+      )
+    end
+
+    it 'respects disabled warnings' do
+      configuration.define_singleton_method(:fail_on_duplicates) { false }
+      described_class.new(configuration: configuration).emit_all(
+        snapshot: snapshot, report_dir: report_dir, run_metadata: run_metadata
+      )
+
+      expect(logger).not_to have_received(:warn)
+    end
+  end
+
   describe 'explicit reporter resolution' do
     it 'honors configuration.reporters tuples in order' do
       config = fake_config(reporters: [[:terminal, {}]])

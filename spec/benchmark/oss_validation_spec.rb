@@ -119,6 +119,16 @@ RSpec.describe OSSBenchmark::Validation do
     expect(data).to include(valid: false, executed: 2, skipped: 0, lost: 2)
   end
 
+  it 'requires cache entries only for examples outside the executed duplicate set' do
+    data = row(passed(*oracle_ids), cache_examples: 2, duplicate_examples: 2).merge(duplicate_ids: %w[b c])
+    expect(validate(data)).to include(valid: true, stale_cache_examples: 0)
+  end
+
+  it 'rejects a missing cache entry even if the report names an excluded sibling' do
+    data = row(passed(*oracle_ids), cache_examples: 2, duplicate_examples: 2).merge(duplicate_ids: %w[b excluded])
+    expect(validate(data)[:errors]).to include('cache holds 2 examples, expected at least 3')
+  end
+
   it 'separates confirmed skips from losses on a changed tree' do
     data = row(passed('a')).merge(skipped_ids: %w[b d])
     expect(validate(data, kase: 'changed')).to include(valid: false, executed: 1, skipped: 2, lost: 1)

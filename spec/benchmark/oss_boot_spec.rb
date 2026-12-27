@@ -56,6 +56,15 @@ RSpec.describe OSSBenchmark::Boot, if: RUBY_ENGINE == 'ruby' && RUBY_PLATFORM.ma
                                     processes: [include('failures' => 1)])
   end
 
+  it 'counts executed duplicates separately from cacheable examples' do
+    File.write(File.join(root, 'sample_spec.rb'), "RSpec.describe('dup') { 2.times { it('passes') {} } }", mode: 'a')
+
+    telemetry('testsift')
+    expect(measurements).to include(executed: 5, cache_examples: 3, duplicate_examples: 2,
+                                    duplicate_ids: contain_exactly('./sample_spec.rb[2:1]', './sample_spec.rb[2:2]'),
+                                    missing_cache_examples: 0, cache_error: nil)
+  end
+
   it 'rejects an intact example list with an empty dependency graph' do
     telemetry('testsift')
     File.write(Dir[File.join(root, 'testsift_cache', '*', 'dependency.json')].fetch(0), '{}')

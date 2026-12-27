@@ -52,6 +52,9 @@ the [`re-run` count can include skipped examples](https://github.com/salasebas/t
 Open `testsift_report/index.html` to see which files each example used
 and why it ran.
 
+TestSift always runs duplicate examples and caches the rest.
+Set `TESTSIFT_FAIL_ON_DUPLICATES=false` to silence the warning.
+
 To record dependencies and detect flaky examples while you run the whole
 suite, use this command.
 

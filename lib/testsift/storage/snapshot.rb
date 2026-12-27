@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'digest/md5'
+require 'json'
 require 'set'
 
 module TestSift
@@ -109,6 +111,48 @@ module TestSift
     # Internal Snapshot — see {TestSift} for the user-facing surface.
     # @api private
     class Snapshot
+      def self.merge_examples(snapshots)
+        examples = {}
+        duplicates = Hash.new { |hash, id| hash[id] = [] }
+        snapshots.each do |snapshot|
+          examples.merge!(Hash(snapshot.all_examples)) do |id, first, other|
+            duplicates[id] << other if first[:rspec_id] && other[:rspec_id]
+            first
+          end
+          Hash(snapshot.duplicate_examples).each { |id, entries| duplicates[id].concat(entries) }
+        end
+        duplicates.each do |id, entries|
+          entries.unshift(examples[id]) if examples.dig(id, :rspec_id)
+        end
+        [examples, duplicates]
+      end
+
+      def self.from_run(**fields)
+        snapshot = new(**fields)
+        snapshot.duplicate_examples.each do |id, entries|
+          snapshot.remove_example(id)
+          entries.each do |entry|
+            entry.delete(:execution_result)
+            entry.delete(:run_reason)
+          end
+        end
+        snapshot.run_id = Digest::MD5.hexdigest(snapshot.all_examples.keys.sort.to_json)
+        snapshot.cache_hit_reason = snapshot.filtered_examples.values.tally
+        snapshot
+      end
+
+      def remove_example(id)
+        [all_examples, examples_coverage, env_dependency, filtered_examples,
+         interrupted_examples, flaky_examples, failed_examples, pending_examples, skipped_examples].each do |index|
+          index.delete(id)
+        end
+        dependency.delete(id)&.each do |path|
+          ids = reverse_dependency.fetch(path)
+          ids.delete(id)
+          reverse_dependency.delete(path) if ids.empty?
+        end
+      end
+
       # Defaults every collection to its 1.x starting shape: Hash for
       # keyed collections, Set for example-id lists. Keeps spec
       # construction terse and prevents accidental nil-deref when a

@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative 'base'
+
 module TestSift
   # Internal Reporters — see {TestSift} for the user-facing surface.
   # @api private
@@ -55,12 +57,40 @@ module TestSift
       def emit_all(snapshot:, report_dir:, run_metadata:)
         entries = resolve_entries
         return [] if entries.empty?
-        return [] if empty_snapshot?(snapshot)
+        return [] if Base.empty_snapshot?(snapshot)
+
+        warn_duplicates(snapshot.duplicate_examples)
 
         entries.map { |klass, opts| emit_one(klass, opts, snapshot, report_dir, run_metadata) }
       end
 
+      def warn_duplicates(duplicates)
+        return if duplicates.empty?
+        return unless @configuration.fail_on_duplicates
+
+        total = duplicates.sum { |_, entries| entries.count }
+        logger.warn(
+          "TestSift detected #{total} duplicate example(s) across " \
+          "#{duplicates.size} identity hash(es). TestSift never skips these examples. " \
+          "Give them distinct descriptions to cache them separately.\n#{duplicate_report(duplicates)}"
+        )
+      end
+
       private
+
+      def duplicate_report(duplicates)
+        duplicates.map do |example_id, entries|
+          labelled = entries.map { |entry| "    - #{example_label(entry)}" }
+          "  #{example_id}\n#{labelled.join("\n")}"
+        end.join("\n")
+      end
+
+      def example_label(entry)
+        file = entry[:rerun_file_name] || entry[:file_name]
+        line = entry[:rerun_line_number] || entry[:line_number]
+
+        "#{file}:#{line} #{entry[:full_description] || entry[:description]}".rstrip
+      end
 
       # Internal method on the tracer pipeline.
       # @api private
@@ -108,12 +138,6 @@ module TestSift
       # @api private
       def logger
         @configuration.respond_to?(:logger) ? @configuration.logger : nil
-      end
-
-      # Internal method on the tracer pipeline.
-      # @api private
-      def empty_snapshot?(snapshot)
-        snapshot.nil? || snapshot.all_examples.nil? || snapshot.all_examples.empty?
       end
     end
   end
