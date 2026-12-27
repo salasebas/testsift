@@ -20,6 +20,12 @@ RSpec.describe OSSBenchmark do
       variants = cells.select { |kase, _, _| kase == 'changed' }.map { |_, tracer, variant| [tracer, variant] }
       expect(variants).to match_array(%w[testsift rspec-tracer].product(%w[style_for comments_help]))
     end
+
+    it 'matches coverage and the fault to separate controls' do
+      options[:cases] = %w[coverage_control fault]
+      expect(cells.select { |kase, _, _| kase == 'plain' }).to contain_exactly(['plain', nil, nil],
+                                                                               ['plain', nil, 'fault'])
+    end
   end
 
   describe OSSBenchmark::Runner do
@@ -46,8 +52,22 @@ RSpec.describe OSSBenchmark do
 
     it 'uses only the corpus database settings for setup and test commands' do
       spec = { 'name' => 'app', 'ruby' => RUBY_VERSION, 'env' => { 'PGHOST' => '127.0.0.1' } }
-      workspace = described_class.new(spec, workdir: 'tmp', gem_source: '', workers: 1, log: nil)
+      workspace = described_class.new(spec, runner: { 'workers' => 1 }, workdir: 'tmp', gem_source: '', log: nil)
       expect(workspace.env.slice(*overrides)).to eq('PGHOST' => '127.0.0.1')
+    end
+
+    def parallel_workspace(port)
+      spec = { 'name' => 'app', 'ruby' => RUBY_VERSION, 'requires' => [] }
+      runner = { 'workers' => 1, 'redis_port_base' => port - 1 }
+      described_class.new(spec, runner: runner, workdir: 'tmp', gem_source: '', log: nil)
+    end
+
+    it 'refuses an occupied Redis port before preparing any worker', :aggregate_failures do
+      TCPServer.open('127.0.0.1', 0) do |server|
+        port = server.addr[1]
+        expect { parallel_workspace(port).prepare(lockfile_replay: nil) }.to raise_error(/port #{port}/)
+        expect(server.accept_nonblock(exception: false)).to eq(:wait_readable)
+      end
     end
   end
 end

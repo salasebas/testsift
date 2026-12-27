@@ -43,6 +43,7 @@ module OSSBenchmark
         end
       end
       controls = (@options.fetch(:cases) & CONTROL_CASES).map { |kase| [kase, nil, nil] }
+      controls |= [['plain', nil, nil]] unless controls.empty?
       controls |= variants.map { |_, variant| ['plain', nil, variant] }
       controls + tracers.product(variants).map { |tracer, (kase, variant)| [kase, tracer, variant] }
     end
@@ -196,7 +197,10 @@ module OSSBenchmark
     end
 
     def invoke(kase, tracer, variant, directory)
-      env = { 'RUBYOPT' => "-r#{BOOT}", 'OSS_RESULTS' => File.join(directory, 'results'),
+      @workspace.verify_worker_ports
+      home = File.join(directory, 'home')
+      FileUtils.mkdir_p(home)
+      env = { 'HOME' => home, 'RUBYOPT' => "-r#{BOOT}", 'OSS_RESULTS' => File.join(directory, 'results'),
               'OSS_TRACER' => tracer, 'OSS_COVERAGE' => kase == 'coverage_control' ? COVERAGE_MODES : nil }
       argv = Host.timed(command, File.join(directory, 'time.txt'))
       previous_manifest = File.stat(cache_manifest(tracer)) if tracer && kase != 'full'
@@ -220,8 +224,9 @@ module OSSBenchmark
     end
 
     def command
-      substitutions = { '{seed}' => @options.fetch(:seed).to_s, '{workers}' => @runner.workers(@spec).to_s }
-      @runner.runner(@spec).fetch('command').map { |part| part.gsub(/\{\w+\}/) { |key| substitutions.fetch(key) } } +
+      runner = @runner.runner(@spec)
+      substitutions = { '{seed}' => @options.fetch(:seed).to_s, '{workers}' => runner.fetch('workers').to_s }
+      runner.fetch('command').map { |part| part.gsub(/\{\w+\}/) { |key| substitutions.fetch(key) } } +
         @spec.fetch('suites').fetch(@options.fetch(:suite))
     end
 
@@ -262,21 +267,25 @@ module OSSBenchmark
       end
 
       run = File.join(cache, JSON.load_file(manifest).fetch('run_id'))
-      check_selection_files(run)
+      tracked = identities.to_set(&:last)
+      cache_error = check_selection_files(run, tracked)
       stored = JSON.load_file(File.join(run, 'all_examples.json')).keys.to_set
       skipped = JSON.load_file(File.join(run, 'skipped_examples.json')).to_set
       duplicates = JSON.load_file(File.join(run, 'duplicate_examples.json'))
-      tracked = identities.to_set(&:last)
-      { cache_examples: stored.size, missing_cache_examples: (tracked - stored).size,
+      { cache_examples: stored.size, missing_cache_examples: (tracked - stored).size, cache_error: cache_error,
         duplicate_examples: duplicates.values.sum(&:size),
         skipped_ids: identities.filter_map { |id, key| id if skipped.include?(key) && !duplicates.key?(key) } }
     rescue Errno::ENOENT, JSON::ParserError, KeyError => e
       { cache_examples: 0, skipped_ids: [], cache_error: e.message }
     end
 
-    def check_selection_files(run)
-      %w[all_files dependency reverse_dependency failed_examples pending_examples interrupted_examples flaky_examples
+    def check_selection_files(run, tracked)
+      %w[all_files reverse_dependency failed_examples pending_examples interrupted_examples flaky_examples
          wsi_snapshot env_snapshot env_dependency].each { |field| JSON.load_file(File.join(run, "#{field}.json")) }
+      dependencies = JSON.load_file(File.join(run, 'dependency.json'))
+      return if dependencies.is_a?(Hash) && tracked.all? { |id| dependencies[id].is_a?(Array) }
+
+      'dependency.json lacks dependencies for current examples'
     end
 
     def files(directory)

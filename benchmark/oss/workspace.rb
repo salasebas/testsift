@@ -3,6 +3,7 @@
 require 'digest'
 require 'fileutils'
 require 'open3'
+require 'socket'
 
 module OSSBenchmark
   TRACERS = {
@@ -16,16 +17,18 @@ module OSSBenchmark
                 '~/.rbenv/versions/%s', '~/.asdf/installs/ruby/%s', '~/.local/share/mise/installs/ruby/%s'].freeze
   HOST_ENV = %w[HOME PATH USER LOGNAME TMPDIR LANG LC_ALL LC_CTYPE TERM SHELL
                 SSL_CERT_FILE SSL_CERT_DIR PKG_CONFIG_PATH SDKROOT DEVELOPER_DIR
-                XDG_CACHE_HOME COREPACK_HOME PNPM_HOME].freeze
+                XDG_CACHE_HOME COREPACK_HOME PNPM_HOME HTTP_PROXY HTTPS_PROXY NO_PROXY
+                http_proxy https_proxy no_proxy].freeze
 
   class SetupError < StandardError; end
 
   class Workspace
     attr_reader :name, :spec, :path, :ruby_bin, :log
 
-    def initialize(spec, workdir:, gem_source:, workers:, log:)
+    def initialize(spec, runner:, workdir:, gem_source:, log:)
       @name = spec.fetch('name')
-      @workers = workers
+      @runner = runner
+      @workers = runner.fetch('workers')
       @spec = spec
       @path = File.join(workdir, 'projects', @name)
       @bundle_path = File.join(workdir, 'bundle', "#{@name}-ruby-#{spec.fetch('ruby')}")
@@ -50,6 +53,7 @@ module OSSBenchmark
     end
 
     def run(*args, env: {}, chdir: @path)
+      env = ENV.slice('DOCKER_HOST', 'DOCKER_CONTEXT', 'DOCKER_CONFIG').merge(env) if args.first == 'docker'
       output, status = Open3.capture2e(self.env(env), *args, chdir: chdir, unsetenv_others: true)
       File.open(@log, 'a') { |file| file.puts("$ #{args.join(' ')}\n#{output}") }
       return output if status.success?
@@ -61,22 +65,38 @@ module OSSBenchmark
       run('git', '-C', @path, *args)
     end
 
-    def prepare(lockfile_replay:)
-      missing = spec.fetch('requires').reject { |tool| executable?(tool) }
+    def check_tools
+      missing = (spec.fetch('requires') + @runner.fetch('requires', [])).reject { |tool| executable?(tool) }
       raise SetupError, "#{name}: install or put on PATH: #{missing.join(', ')}" unless missing.empty?
+    end
 
+    def prepare(lockfile_replay:)
+      check_tools
+      verify_worker_ports
       timings = {}
       timings[:checkout] = timed { checkout }
       timings[:gems] = timed { install_gems(lockfile_replay) }
       timings[:services] = timed { start_services }
-      spec.fetch('setup').each_with_index do |step, index|
+      (spec.fetch('setup') + @runner.fetch('setup', [])).each_with_index do |step, index|
         next if step['creates'] && File.exist?(File.join(@path, step.fetch('creates')))
 
+        verify_worker_ports
         timings[:"setup_#{index}"] = timed { run(*step.fetch('run')) }
       end
       remember
       verify_clean
       timings
+    end
+
+    def verify_worker_ports
+      base = @runner['redis_port_base']
+      return unless base
+
+      1.upto(@workers) do |worker|
+        TCPServer.new('127.0.0.1', base + worker).close
+      rescue SystemCallError => e
+        raise SetupError, "#{name}: Redis worker port #{base + worker} unavailable: #{e.message}"
+      end
     end
 
     def checkout
@@ -181,6 +201,9 @@ module OSSBenchmark
     def start_services
       services = spec.fetch('services')
       return if services.empty?
+
+      endpoint = run('docker', 'context', 'inspect', '--format', '{{.Endpoints.docker.Host}}').strip
+      raise SetupError, "#{name}: database services require local Docker" unless endpoint.start_with?('unix://')
 
       run('docker', 'compose', '-f', File.join(__dir__, 'services.yml'), '-p', 'testsift-oss', 'up', '-d', '--wait',
           *services, chdir: __dir__)

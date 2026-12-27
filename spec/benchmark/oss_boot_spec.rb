@@ -51,8 +51,14 @@ RSpec.describe OSSBenchmark::Boot, if: RUBY_ENGINE == 'ruby' && RUBY_PLATFORM.ma
 
   it 'matches the worker identities to the cache written by the tracer' do
     telemetry('testsift')
-    expect(measurements).to include(executed: 3, cache_examples: 3, missing_cache_examples: 0,
+    expect(measurements).to include(executed: 3, cache_examples: 3, missing_cache_examples: 0, cache_error: nil,
                                     processes: [include('failures' => 1)])
+  end
+
+  it 'rejects an intact example list with an empty dependency graph' do
+    telemetry('testsift')
+    File.write(Dir[File.join(root, 'testsift_cache', '*', 'dependency.json')].fetch(0), '{}')
+    expect(measurements).to include(cache_examples: 3, cache_error: /dependency.json/)
   end
 
   it 'rejects an unchanged seed even when it holds all expected examples' do

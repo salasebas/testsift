@@ -17,9 +17,10 @@ Use a dedicated `--workdir` outside this repository with no hidden directories.
 The default is `/var/tmp/testsift-oss`. The runner reuses clones and bundles
 and clears tracer output before each run.
 
-Mastodon and Discourse need Docker Compose and the loopback ports in
+Mastodon and Discourse need local Docker Compose and the loopback ports in
 [services.yml](services.yml). Mastodon needs Node 22 or later and port 6379.
-Discourse needs `psql` and `redis-server` on PATH. It defaults to serial RSpec.
+Discourse needs `psql` and defaults to serial RSpec. Turbo also needs
+`redis-server` on PATH and one free port per worker starting at 10001.
 Use `--runner turbo` to check parallel execution, including the multisite process.
 Both released tracers can lose worker caches [#55](https://github.com/salasebas/testsift/issues/55).
 Stop the services after use with `docker compose -f benchmark/oss/services.yml stop`.
@@ -42,7 +43,7 @@ the tracer configuration and requires a full run.
 | --- | --- |
 | vs RSpec | Whole-command p50 divided by the matching RSpec p50. Below 1 means faster. |
 | Recording | Cold traced p50 minus plain RSpec p50 on the original suite. |
-| Selection | Median time computing change filters and selecting RSpec examples, summed across workers. Excludes boot and test execution. |
+| Selection | Median time computing change filters and selecting RSpec examples, summed across workers. Excludes boot, cache loading and test execution. |
 | Failure recall | Oracle failures reproduced by ID across rounds divided by all oracle failures. No failures gives `n/a`. |
 | Break-even | Additional unchanged runs to recover recording overhead. Divide overhead by the savings per warm run and round up. Zero means no cost to recover. `never` means no savings. |
 

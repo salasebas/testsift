@@ -57,11 +57,12 @@ module OSSBenchmark
 
     def runner(spec)
       name = @options[:runner] || spec.fetch('default_runner')
-      spec.fetch('runners').fetch(name).merge('name' => name)
+      config = spec.fetch('runners').fetch(name)
+      config.merge('name' => name, 'workers' => workers(spec, config))
     end
 
-    def workers(spec)
-      requested = @options[:workers] || runner(spec).fetch('workers')
+    def workers(spec, config)
+      requested = @options[:workers] || config.fetch('workers')
       paths = spec.fetch('suites').fetch(@options.fetch(:suite))
       return requested if paths.empty? || paths.any? { |path| !path.end_with?('_spec.rb') }
 
@@ -69,7 +70,8 @@ module OSSBenchmark
     end
 
     def expected_processes(spec)
-      workers(spec) + runner(spec).fetch('extra_processes')
+      config = runner(spec)
+      config.fetch('workers') + config.fetch('extra_processes')
     end
 
     private
@@ -125,8 +127,8 @@ module OSSBenchmark
       spec = @manifest.fetch('projects').fetch(name).merge('name' => name)
       directory = File.join(@output, 'projects', name)
       FileUtils.mkdir_p(directory)
-      workspace = Workspace.new(spec, workdir: @options.fetch(:workdir), gem_source: @gem_source,
-                                      workers: workers(spec), log: File.join(directory, 'setup.log'))
+      workspace = Workspace.new(spec, runner: runner(spec), workdir: @options.fetch(:workdir), gem_source: @gem_source,
+                                      log: File.join(directory, 'setup.log'))
       warn "#{name}: preparing #{workspace.path}"
       setup = workspace.prepare(lockfile_replay: replay_lockfile(name))
       project = ProjectRun.new(self, workspace, directory)
@@ -171,7 +173,7 @@ module OSSBenchmark
         license: spec.fetch('license'), workspace: workspace.path, ruby: workspace.ruby_description,
         bundler: workspace.run('bundle', '-v').strip, env: workspace.project_env, runner: runner(spec),
         suite: @options.fetch(:suite), suite_paths: spec.fetch('suites').fetch(@options.fetch(:suite)),
-        workers: workers(spec), expected_processes: expected_processes(spec),
+        workers: runner(spec).fetch('workers'), expected_processes: expected_processes(spec),
         tracer_config: spec.fetch('tracer_config'), changes: spec.fetch('changes'), fault: spec['fault'],
         services: workspace.service_images, tool_versions: workspace.tool_versions, setup_seconds: setup,
         benchmark_lockfile: { sha256: Digest::SHA256.hexdigest(lock), content: lock } }

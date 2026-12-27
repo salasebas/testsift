@@ -122,14 +122,12 @@ projects:
       BUNDLE_WITHOUT: development
     # Rails loads db/structure.sql with psql (Homebrew: libpq/bin). With
     # TEST_ENV_NUMBER set, config/boot.rb spawns a local redis-server per worker.
-    requires: [git, docker, node, pnpm, psql, redis-server, magick, oxipng, pngquant, jpegoptim, gifsicle, optipng]
+    requires: [git, docker, node, pnpm, psql, magick, oxipng, pngquant, jpegoptim, gifsicle, optipng]
     services: [discourse-postgres, discourse-redis]
     setup:
       - run: [pnpm, install, --frozen-lockfile]
       - run: [bin/rake, db:create]
       - run: [bin/rake, db:migrate]
-      - run: [bin/rake, parallel:create]
-      - run: [bin/rake, parallel:migrate]
       - run: [bin/rake, assets:precompile:asset_processor, assets:precompile:pretty_text]
     reset:
       - [docker, exec, testsift-oss-discourse-redis-1, redis-cli, FLUSHALL]
@@ -140,6 +138,11 @@ projects:
       # the full suite path `spec` with the system-test exclusion keeps the same file set.
       # turbo starts one worker per group plus a multisite process.
       turbo:
+        requires: [redis-server]
+        redis_port_base: 10000
+        setup:
+          - run: [bin/rake, parallel:create]
+          - run: [bin/rake, parallel:migrate]
         command: [bin/turbo_rspec, '--seed={seed}', '--exclude-pattern=spec/system/*']
         workers: 8
         extra_processes: 1

@@ -7,7 +7,6 @@ module OSSBenchmark
   module Boot
     START = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     PID = Process.pid
-    ALLOCATIONS = GC.stat(:total_allocated_objects)
     TRACERS = {
       'testsift' => { gem: 'testsift', require: 'testsift', constant: 'TestSift' },
       'rspec-tracer' => { gem: 'rspec-tracer', require: 'rspec_tracer', constant: 'RSpecTracer' }
@@ -62,6 +61,7 @@ module OSSBenchmark
     end
 
     def start
+      @allocations = GC.stat(:total_allocated_objects)
       @listener = ExecutedExamples.new
       @telemetry = { pid: Process.pid, test_env_number: ENV.fetch('TEST_ENV_NUMBER', nil), argv: ARGV.dup,
                      program: $PROGRAM_NAME, tracer: ENV.fetch('OSS_TRACER', nil),
@@ -136,7 +136,7 @@ module OSSBenchmark
 
       @telemetry.merge!(exit_status: exit_status, examples: @listener.examples,
                         identities: identities,
-                        allocations: GC.stat(:total_allocated_objects) - ALLOCATIONS,
+                        allocations: GC.stat(:total_allocated_objects) - @allocations,
                         elapsed_inside: Process.clock_gettime(Process::CLOCK_MONOTONIC) - START)
       File.write(File.join(ENV.fetch('OSS_RESULTS'), "process.#{Process.pid}.json"), JSON.generate(@telemetry))
     end
