@@ -8,12 +8,8 @@ module TestSift
       # Internal method on the tracer pipeline.
       # @api private
       def build_snapshot
-        run_id = Digest::MD5.hexdigest(@all_examples.keys.sort.to_json)
-        @run_id = run_id
-
-        TestSift::Storage::Snapshot.new(
+        TestSift::Storage::Snapshot.from_run(
           schema_version: TestSift::Storage::Schema::CURRENT,
-          run_id: run_id,
           all_examples: @all_examples,
           duplicate_examples: duplicates_for_snapshot,
           interrupted_examples: @registry.ids_with_status(:interrupted),
@@ -29,7 +25,6 @@ module TestSift
           wsi_snapshot: @whole_suite_invalidators.digest_snapshot,
           env_snapshot: env_snapshot_for_persistence,
           env_dependency: env_dependency_for_persistence,
-          cache_hit_reason: @filtered_examples.values.tally,
           filtered_examples: @filtered_examples
         )
       end

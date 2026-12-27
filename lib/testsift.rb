@@ -55,7 +55,7 @@ module TestSift
   class << self
     # Internal attribute.
     # @api private
-    attr_accessor :running, :pid, :no_examples, :duplicate_examples
+    attr_accessor :running, :pid, :no_examples
 
     # Boot the tracer. Idempotent — safe to call multiple times in a
     # single process (subsequent calls return without re-installing
@@ -126,17 +126,14 @@ module TestSift
     # Internal method on the tracer pipeline.
     # @api private
     def at_exit_behavior
-      return unless TestSift.pid == Process.pid && TestSift.running
+      return unless TestSift.pid == Process.pid
 
-      ::Kernel.exit(1) if duplicate_examples
-
-      run_exit_tasks
-    ensure
-      if TestSift::RSpec::ParallelTests.active? &&
-          TestSift::RSpec::ParallelTests.last_process?
-        TestSift::RSpec::ParallelTests.remove_lock_file!
+      if TestSift.running
+        run_exit_tasks
+      elsif parallel_tests?
+        TestSift::RSpec::ParallelTests.finalize!
       end
-
+    ensure
       TestSift.running = false
     end
 
@@ -245,7 +242,7 @@ module TestSift
 
       emit_coverage_json
 
-      TestSift::RSpec::ParallelTests.finalize! if parallel_tests?
+      TestSift::RSpec::ParallelTests.finalize!(snapshot_saved: !snapshot.nil?) if parallel_tests?
     end
 
     # Engine-owned finalize path. Writes the 15-file JSON cache via

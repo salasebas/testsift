@@ -1,7 +1,9 @@
 # frozen_string_literal: true
 
+require 'digest/md5'
 require 'fileutils'
 require 'json'
+require 'set'
 
 module TestSift
   # Internal RSpec — see {TestSift} for the user-facing surface.
@@ -18,8 +20,6 @@ module TestSift
     #
     # Responsibilities:
     #   - Detect `TEST_ENV_NUMBER` + `PARALLEL_TEST_GROUPS` env vars.
-    #   - Maintain the shared `testsift.lock` file that records the
-    #     highest TEST_ENV_NUMBER seen (last-process detection).
     #   - Decide the narrator: first process by env convention. Log
     #     rollup lines only on the narrator unless
     #     `TESTSIFT_VERBOSE=true`.
@@ -99,12 +99,6 @@ module TestSift
         verbose? || narrator?
       end
 
-      # Called from TestSift.start when parallel_tests is active.
-      # Writes this worker's TEST_ENV_NUMBER into the shared lock file
-      # under an exclusive lock so the max-seen value ends up correct
-      # regardless of worker boot order, then drops the .boot
-      # breadcrumb so the elected worker can enumerate "every peer
-      # that booted" at finalize time.
       def self.setup!
         return false unless active?
 
@@ -138,46 +132,55 @@ module TestSift
         )
       end
 
-      # Called from at_exit after the per-worker snapshot has been
-      # persisted. Every worker drops its `.done` marker as the very
-      # first step here so the elected worker's verification loop can
-      # observe it; non-elected workers then return. The elected
-      # worker waits for every booted peer's `.done` to appear,
-      # orchestrates the snapshot + coverage merge, emits the merged
-      # reporters, and purges per-worker dirs.
-      #
-      # `touch_done!` MUST stay the last write our code performs into
-      # `parallel_tests_N/` — anything written later would land after
-      # the elected has decided it's safe to purge, leaving stragglers.
-      def self.finalize!
+      def self.selected_groups?
+        ENV['PARALLEL_TEST_GROUPS'] == '1' && ENV.key?('PARALLEL_PID_FILE')
+      end
+
+      def self.invocation_id
+        Digest::MD5.hexdigest(ENV.fetch('PARALLEL_PID_FILE'))
+      end
+
+      def self.peer_example_ids(ids, wait:)
+        count = Integer(ENV.fetch('PARALLEL_TEST_GROUPS'))
+        return nil if count == 1
+
+        marker = ".testsift_ids_#{invocation_id}"
+        path = File.join(TestSift.cache_path, marker)
+        File.write("#{path}.tmp", JSON.generate(ids))
+        File.rename("#{path}.tmp", path)
+        return Set.new unless wait
+
+        read_peer_ids(marker, count)
+      rescue StandardError => e
+        TestSift.logger.warn("TestSift could not verify peers (#{e.message}). Running all selected examples.")
+        nil
+      end
+
+      def self.read_peer_ids(marker, count)
+        base = File.dirname(TestSift.cache_path)
+        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 2
+        loop do
+          dirs = peer_dirs_with_marker(base, marker)
+          if dirs.size == count
+            peers = dirs - [TestSift.cache_path]
+            return peers.each_with_object(Set.new) { |dir, ids| ids.merge(JSON.load_file(File.join(dir, marker))) }
+          end
+          raise 'missing worker identities' if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+
+          sleep 0.01
+        end
+      end
+
+      def self.finalize!(snapshot_saved: false)
         return false unless active?
 
-        touch_done!
-
+        touch_done!(snapshot_saved: snapshot_saved)
+        return finish_selected_group if selected_groups?
         return false unless last_process?
 
         ::ParallelTests.wait_for_other_processes_to_finish if defined?(::ParallelTests)
-
-        # Belt-and-suspenders barrier: pid-file said everyone's done,
-        # but observed CI evidence (GHA Linux x86_64, Ruby 3.4 cells)
-        # caught a sibling's `parallel_tests_N/` reappearing post-purge
-        # — i.e., the pid signal returned while a peer hadn't fully
-        # flushed yet. Cross-check via the .boot/.done filesystem
-        # markers before declaring the peer set stable.
         wait_for_peer_done_markers!
-
-        merge_snapshot!
-        merge_coverage! unless TestSift.simplecov?
-        # Emit terminal/JSON/HTML reporters ONCE at the merged top-level
-        # location BEFORE purge_worker_dirs! removes the per-worker
-        # `parallel_tests_N` dirs. Earlier behavior had each worker emit
-        # reports into its `testsift_report/parallel_tests_N` dir
-        # and the purge then deleted them, leaving the user with zero
-        # usable output. Now reporters consume the just-merged
-        # top-level snapshot.
-        emit_merged_reporters!
-        purge_worker_dirs!
-        remove_lock_file!
+        publish_results!
         true
       rescue StandardError => e
         TestSift.logger.warn(
@@ -186,18 +189,61 @@ module TestSift
         false
       end
 
-      # Drop `parallel_tests_N/.testsift_done` as a flush-complete
-      # signal for the elected worker's verification loop. The cache
-      # dir already exists by this point (run_finalize mkdir_p's it
-      # earlier in the at_exit chain); the explicit mkdir_p here is
-      # belt-and-suspenders for the no-examples / early-return paths.
-      # Graceful-degradation rescue keeps a marker-write failure from
-      # propagating into the user's exit status.
-      def self.touch_done!
+      def self.publish_results!(provisional: false)
+        merged = merge_snapshot!
+        merge_coverage! unless TestSift.simplecov?
+        emit_merged_reporters!(merged) if merged
+        return if provisional
+
+        purge_worker_dirs!
+        remove_lock_file!
+      end
+
+      def self.finish_selected_group
+        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 2
+        loop do
+          result = record_completion(deadline)
+          return result unless result == :waiting
+
+          sleep 0.01
+        end
+      end
+
+      def self.record_completion(deadline)
+        File.open(TestSift.lock_file, 'a+') do |file|
+          file.flock(File::LOCK_EX)
+          file.rewind
+          workers = registered_workers(file)
+          workers[Process.pid] = 'done'
+          last = !workers.value?('started')
+          provisional = last && missing_registrations?(workers)
+          next :waiting if provisional && Process.clock_gettime(Process::CLOCK_MONOTONIC) < deadline
+
+          file.puts("#{invocation_id} #{Process.pid} done")
+          publish_results!(provisional: provisional) if last
+          last
+        end
+      end
+
+      def self.registered_workers(file)
+        file.each_line.with_object({}) do |line, workers|
+          run, pid, state = line.split
+          workers[pid.to_i] = state if run == invocation_id
+        end
+      end
+
+      def self.missing_registrations?(workers)
+        pids = ::ParallelTests.pids.all
+        !pids.include?(Process.pid) || pids.any? { |pid| !workers.key?(pid) }
+      rescue JSON::ParserError, Errno::ENOENT
+        true
+      end
+
+      def self.touch_done!(snapshot_saved: false)
         ::FileUtils.mkdir_p(TestSift.cache_path)
         ::File.write(
           ::File.join(TestSift.cache_path, DONE_MARKER_FILENAME),
-          ::Time.now.utc.iso8601
+          [::Time.now.utc.iso8601, (invocation_id if snapshot_saved)].compact.join("\n")
         )
       rescue StandardError => e
         TestSift.logger.warn(
@@ -259,13 +305,8 @@ module TestSift
       # HTML report at the canonical (non-`parallel_tests_N`) path.
       # Wrapped in its own rescue so a failed reporter never blocks
       # purge / lock cleanup downstream.
-      def self.emit_merged_reporters!
-        return unless TestSift.storage_backend == :json
-
+      def self.emit_merged_reporters!(merged_snapshot)
         base_dir = ::File.dirname(TestSift.cache_path)
-        merged_snapshot = load_merged_snapshot(base_dir)
-        return if merged_snapshot.nil?
-
         top_report_dir = ::File.dirname(TestSift.report_path)
         ::FileUtils.mkdir_p(top_report_dir)
 
@@ -279,18 +320,6 @@ module TestSift
         TestSift.logger.warn(
           "TestSift: merged reporter emission failed (#{e.class}: #{e.message})"
         )
-      end
-
-      # Internal helper for the tracer pipeline.
-      # @api private
-      def self.load_merged_snapshot(base_dir)
-        backend = TestSift::Storage::JsonBackend.new(
-          cache_path: base_dir,
-          logger: TestSift.logger,
-          retention_local_count: TestSift.cache_retention_local_count,
-          serializer: TestSift.storage_backend_opts[:serializer] || :json
-        )
-        backend.load_graph(schema_version: TestSift::Storage::Schema::CURRENT)
       end
 
       # Internal helper for the tracer pipeline.
@@ -312,6 +341,12 @@ module TestSift
         ::File.open(TestSift.lock_file, ::File::RDWR | ::File::CREAT, 0o644) do |f|
           f.flock(::File::LOCK_EX)
 
+          if selected_groups?
+            f.seek(0, IO::SEEK_END)
+            f.puts("#{invocation_id} #{Process.pid} started")
+            next
+          end
+
           test_num = [f.read.to_i, ::ENV.fetch('TEST_ENV_NUMBER').to_i].max
 
           f.rewind
@@ -321,35 +356,6 @@ module TestSift
         end
       end
 
-      # Elects the worker that performs the per-run merge. Delegates to
-      # `::ParallelTests.first_process?`, which returns true iff
-      # `TEST_ENV_NUMBER.to_i <= 1` -- i.e. for exactly one worker
-      # (TEST_ENV_NUMBER == '' or '1'), regardless of how many workers
-      # were actually spawned vs. how many CPUs the runner reports.
-      #
-      # Two historical approaches do NOT work here:
-      #
-      #   1. The 1.x lock-file scheme (each worker wrote its
-      #      TEST_ENV_NUMBER to `testsift.lock` at TestSift.start
-      #      time; last_process? picked the max) deadlocked under CI:
-      #      worker 1 could finish its examples before worker 2 even
-      #      loaded spec_helper, observe itself as the max, and enter
-      #      `wait_for_other_processes_to_finish` concurrently with
-      #      worker 2's own self-election -- both workers spun on each
-      #      other's pid.
-      #
-      #   2. `::ParallelTests.last_process?` compares TEST_ENV_NUMBER
-      #      against PARALLEL_TEST_GROUPS. parallel_rspec's CLI sets
-      #      PARALLEL_TEST_GROUPS to the CPU-based *intended* process
-      #      count, NOT the actual worker count -- so when fewer specs
-      #      than CPUs are present, no TEST_ENV_NUMBER ever matches
-      #      PARALLEL_TEST_GROUPS and the merge is silently skipped.
-      #
-      # `first_process?` avoids both: it is immutable across worker
-      # lifetime (set by the parent at spawn) and identifies exactly
-      # one worker regardless of CPU count. The elected worker still
-      # calls `wait_for_other_processes_to_finish` before merging, so
-      # peer caches are guaranteed on disk by merge time.
       def self.last_process?
         return false unless active?
         return false unless defined?(::ParallelTests)
@@ -389,19 +395,13 @@ module TestSift
         end
       end
 
-      # Merge the per-worker v2 snapshots into the top-level cache.
-      # SqliteBackend has no merge surface (single-file, latest-run
-      # only); the elected worker persists its own run via Engine
-      # finalize and the per-worker files accumulate next to it
-      # untouched. The JSON merge path stays authoritative for the
-      # default `:json` backend which is what parallel_tests fixtures
-      # exercise in CI.
       def self.merge_snapshot!
-        return unless TestSift.storage_backend == :json
-
         base_dir = ::File.dirname(TestSift.cache_path)
-        peer_paths = peer_paths_for(base_dir)
+        peer_paths = peer_dirs_with_marker(base_dir, DONE_MARKER_FILENAME).select do |path|
+          File.readlines(File.join(path, DONE_MARKER_FILENAME), chomp: true)[1] == invocation_id
+        end
         return if peer_paths.empty?
+        return warn_sqlite_duplicates(peer_paths) unless TestSift.storage_backend == :json
 
         starting = Process.clock_gettime(Process::CLOCK_MONOTONIC)
 
@@ -412,12 +412,23 @@ module TestSift
           warn_total_mb: TestSift.cache_size_warn_total_mb,
           serializer: TestSift.storage_backend_opts[:serializer] || :json
         )
-        top.merge_from_peers(peer_paths, schema_version: TestSift::Storage::Schema::CURRENT)
+        merged = top.merge_from_peers(peer_paths, schema_version: TestSift::Storage::Schema::CURRENT)
 
         ending = Process.clock_gettime(Process::CLOCK_MONOTONIC)
         elapsed = TestSift::TimeFormatter.format_time(ending - starting)
 
         TestSift.logger.debug("TestSift merged parallel tests reports (took #{elapsed})") if log_rollups?
+        merged
+      end
+
+      def self.warn_sqlite_duplicates(paths)
+        snapshots = paths.filter_map do |path|
+          backend = TestSift::Storage::Backend.build(cache_path: path)
+          backend.load_graph(schema_version: TestSift::Storage::Schema::CURRENT)
+        end
+        _, duplicates = TestSift::Storage::Snapshot.merge_examples(snapshots)
+        TestSift::Reporters::Registry.new(configuration: TestSift).warn_duplicates(duplicates)
+        nil
       end
 
       # Merge per-worker coverage.json files into a top-level coverage.json.

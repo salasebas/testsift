@@ -114,17 +114,7 @@ PROJECT_INVOCATIONS = {
       resources/spec/lib resources/spec/models
       dragonfly/spec/lib
     ],
-    # Refinery v4.1.0 ships two examples sharing one full description
-    # (images/spec/models/refinery/image_spec.rb:163 / :207, both
-    # "Refinery::Image#thumbnail_dimensions returns correctly with
-    # nil"). testsift's fail_on_duplicates gate (default true)
-    # turns that into exit 1 on an otherwise green suite, which
-    # failed every nightly iter 1 since the v4.1.0 pin. Duplicate
-    # detection + drop stay exercised (the diagnostic still logs and
-    # the colliding pair is dropped); only the exit gate is disabled
-    # because upstream description hygiene is not the soak's
-    # assertion surface.
-    extra_env: { 'TESTSIFT_FAIL_ON_DUPLICATES' => 'false' }
+    extra_env: {}
   },
   spree: {
     gemfile_dir: 'spree/core',

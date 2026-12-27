@@ -50,6 +50,14 @@ RSpec.describe TestSift::RSpec::ReporterHook do
       expect(reporter.super_calls).to eq([[:example_started, example]])
     end
 
+    it 'leaves the engine bucket closed for an untracked example' do
+      untracked = double('Example', metadata: {})
+      reporter.example_started(untracked)
+
+      expect(engine).not_to have_received(:example_started)
+      expect(reporter.super_calls).to eq([[:example_started, untracked]])
+    end
+
     it 'short-circuits (still calls super) when the engine is absent' do
       allow(TestSift).to receive(:engine).and_return(nil)
 

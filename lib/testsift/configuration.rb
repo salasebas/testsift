@@ -576,10 +576,10 @@ module TestSift
                           end
     end
 
-    # Exit with non-zero when duplicate-identity examples are
-    # detected (default `true` — duplicates break per-example
-    # attribution). Reads `TESTSIFT_FAIL_ON_DUPLICATES=false` as
-    # an alternate disable.
+    # Warn when examples share an identity. Defaults to true.
+    # Set TESTSIFT_FAIL_ON_DUPLICATES=false to silence the warning.
+    # TestSift runs each duplicate that RSpec selects and reports the collision.
+    # RSpec sets the exit status.
     #
     # @param new_flag [Boolean, nil]
     # @return [Boolean]
@@ -855,10 +855,6 @@ module TestSift
     # decision. Distinct from `add_filter` - that excludes *source*
     # files from dependency attribution; `ignore_spec_files` excludes
     # *spec* files from tracer visibility entirely.
-    #
-    # Typical use: a smoke-test spec with intentionally duplicated
-    # descriptions that testsift's `fail_on_duplicates=true`
-    # gate would otherwise reject.
     #
     # Shape mirrors `track_files`: bare call returns the current
     # frozen array, any arg call accumulates.

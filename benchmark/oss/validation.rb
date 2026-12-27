@@ -86,13 +86,14 @@ module OSSBenchmark
       @row.merge!(total: @oracle.fetch(:total), skipped: unexecuted.size - lost.size, lost: lost.size,
                   selected_ratio: @row.fetch(:executed).fdiv(@oracle.fetch(:total)))
       @errors << "#{lost.size} oracle examples lost (#{@row[:duplicate_examples].to_i} duplicates)" unless lost.empty?
-      check_cache if @tracer
+      check_cache(ids) if @tracer
       check_failures(ids)
     end
 
-    def check_cache
+    def check_cache(executed_ids)
       @errors << @row[:cache_error] if @row[:cache_error]
-      minimum = @oracle.fetch(:total)
+      uncacheable = (executed_ids & Array(@row[:duplicate_ids])).size
+      minimum = @oracle.fetch(:total) - uncacheable
       @row[:stale_cache_examples] = [@row[:cache_examples].to_i - minimum, 0].max
       if @row[:cache_examples].to_i < minimum
         @errors << "cache holds #{@row[:cache_examples].inspect} examples, expected at least #{minimum}"

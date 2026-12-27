@@ -19,6 +19,7 @@ require 'fileutils'
 require 'json'
 require 'open3'
 require 'set'
+require 'tmpdir'
 
 # Module-scoped fixture constants + helpers (mirrors
 # RailsAppSpecHelpers from rails_app_spec.rb). Keeps `let` out of the before(:all) hook that installs the
@@ -44,9 +45,9 @@ module ParallelTestsSpecHelpers
     end
   end
 
-  def run_parallel
+  def run_parallel(files = ['spec'], env: {})
     Bundler.with_unbundled_env do
-      Open3.capture2e('bundle', 'exec', 'parallel_rspec', '-n', '2', 'spec',
+      Open3.capture2e(env, 'bundle', 'exec', 'parallel_rspec', '-n', '2', *files,
                       chdir: FIXTURE_ROOT)
     end
   end
@@ -164,7 +165,101 @@ RSpec.describe 'parallel_tests v2 engine integration' do
     # rubocop:enable RSpec/ExampleLength
   end
 
+  def write_host_specs(dir)
+    File.write(File.join(dir, 'helper.rb'), <<~'RUBY')
+      def shared_case(host)
+        it('works') { puts "ran host #{host}" }
+      end
+    RUBY
+    %w[a b].map do |host|
+      file = File.join(dir, "#{host}_spec.rb")
+      File.write(file, <<~RUBY)
+        require_relative 'helper'
+        RSpec.describe 'shared group' do
+          shared_case('#{host}')
+          it('unique #{host}') { puts 'ran unique' }
+        end
+      RUBY
+      file
+    end
+  end
+
+  def run_with_required_spec(*options)
+    Dir.mktmpdir('hosts', ParallelTestsSpecHelpers::FIXTURE_ROOT) do |dir|
+      direct = File.join(dir, 'direct_spec.rb')
+      indirect = File.join(dir, 'indirect_spec.rb')
+      File.write(direct, <<~RUBY)
+        RSpec.describe 'loaded by both workers' do
+          it('works') { raise 'direct invocation failed' unless defined?(INDIRECT) }
+        end
+      RUBY
+      File.write(indirect, <<~RUBY)
+        sleep 0.4 if ENV['PARALLEL_TEST_GROUPS'] == '1'
+        INDIRECT = true
+        require_relative 'direct_spec'
+      RUBY
+      expect(run_parallel([indirect]).last.exitstatus).to eq(0)
+      expect(load_top_cache_file('all_examples.json').size).to eq(1)
+      run_parallel([*options, direct, indirect])
+    end
+  end
+
+  def check_hosts(files, warnings: true)
+    out, status = run_parallel(files, env: { 'TESTSIFT_FAIL_ON_DUPLICATES' => warnings.to_s })
+    expect(status.exitstatus).to eq(0), out
+    expect(out).to include('ran host a', 'ran host b')
+    expect(out.scan('2 duplicate example(s)').size).to eq(warnings ? 1 : 0)
+    expect(load_top_cache_file('duplicate_examples.json').values.map(&:size)).to eq([2])
+    out
+  end
+
   describe 'warm parallel run' do
+    it 'runs a shared helper on both workers but skips their distinct cached examples' do
+      Dir.mktmpdir('hosts', ParallelTestsSpecHelpers::FIXTURE_ROOT) do |dir|
+        files = write_host_specs(dir)
+        expect(check_hosts(files)).to include('ran unique')
+        expect(check_hosts(files, warnings: false)).not_to include('ran unique')
+      end
+    end
+
+    it 'runs both hosts when only one was cached before the parallel run' do
+      Dir.mktmpdir('hosts', ParallelTestsSpecHelpers::FIXTURE_ROOT) do |dir|
+        files = write_host_specs(dir)
+        expect(run_parallel([files.first]).first).to include('ran host a')
+        check_hosts(files)
+      end
+    end
+
+    it 'does not reuse a helper result from a host absent from the current workers' do
+      Dir.mktmpdir('hosts', ParallelTestsSpecHelpers::FIXTURE_ROOT) do |dir|
+        a, b = write_host_specs(dir)
+        expect(run_parallel([a]).first).to include('ran host a')
+        expect(run_parallel([b, 'spec/discount_spec.rb']).first).to include('ran host b')
+      end
+    end
+
+    it 'exposes a failure in a directly selected spec that a peer also requires' do
+      out, status = run_with_required_spec
+      expect(status.exitstatus).to eq(1), out
+      expect(out).to include('direct invocation failed', '2 examples, 1 failure')
+      expect(load_top_cache_file('duplicate_examples.json').values.map(&:size)).to eq([2])
+    end
+
+    it 'runs the direct spec before a delayed --only-group peer announces its identities' do
+      out, status = run_with_required_spec('--only-group', '1,2')
+      expect(status.exitstatus).to eq(1), out
+      expect(out).to include('direct invocation failed', '2 examples, 1 failure')
+      expect(out.scan('2 duplicate example(s)').size).to eq(1)
+    end
+
+    it 'preserves unselected examples after a narrower parallel run' do
+      run_parallel
+      ids = load_top_cache_file('all_examples.json').keys
+      run_parallel(%w[spec/calculator_spec.rb spec/discount_spec.rb])
+      run_parallel
+      expect(load_top_cache_file('skipped_examples.json')).to match_array(ids)
+    end
+
     it 'skips every example on the second invocation (cache round-trip via the merged snapshot)' do
       run_parallel
       cold_examples = load_top_cache_file('all_examples.json').keys

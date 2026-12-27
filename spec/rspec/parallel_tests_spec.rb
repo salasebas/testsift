@@ -16,17 +16,13 @@ RSpec.describe TestSift::RSpec::ParallelTests do
   let(:coverage_path) { File.join(tmp_base, 'testsift_coverage', 'parallel_tests_1') }
   let(:logger) { spy('Logger') }
 
-  # ENV scoping: snapshot + restore the three env vars this module reads
-  # so mutations inside an example cannot leak to other specs (either in
-  # the same file or across the suite). `around` guarantees the restore
-  # runs even on example failure or raised exceptions.
   around do |example|
-    original_env = ENV.to_hash.slice('TEST_ENV_NUMBER', 'PARALLEL_TEST_GROUPS', 'TESTSIFT_VERBOSE')
-    %w[TEST_ENV_NUMBER PARALLEL_TEST_GROUPS TESTSIFT_VERBOSE].each { |k| ENV.delete(k) }
+    original_env = ENV.to_hash.slice('TEST_ENV_NUMBER', 'PARALLEL_TEST_GROUPS', 'TESTSIFT_VERBOSE', 'PARALLEL_PID_FILE')
+    %w[TEST_ENV_NUMBER PARALLEL_TEST_GROUPS TESTSIFT_VERBOSE PARALLEL_PID_FILE].each { |k| ENV.delete(k) }
 
     example.run
   ensure
-    %w[TEST_ENV_NUMBER PARALLEL_TEST_GROUPS TESTSIFT_VERBOSE].each { |k| ENV.delete(k) }
+    %w[TEST_ENV_NUMBER PARALLEL_TEST_GROUPS TESTSIFT_VERBOSE PARALLEL_PID_FILE].each { |k| ENV.delete(k) }
     original_env.each { |k, v| ENV[k] = v }
   end
 
@@ -166,6 +162,11 @@ RSpec.describe TestSift::RSpec::ParallelTests do
       expect(File.read(lock_file).to_i).to eq(3)
     end
 
+    it 'can start with a manually configured group and no parent PID file' do
+      ENV['PARALLEL_TEST_GROUPS'] = '1'
+      expect(described_class.setup!).to be(true)
+    end
+
     it 'returns false + logs an error when parallel_tests gem is missing' do
       hide_const('ParallelTests')
       allow(described_class).to receive(:require).with('parallel_tests').and_raise(LoadError, 'no gem')
@@ -293,7 +294,7 @@ RSpec.describe TestSift::RSpec::ParallelTests do
       expect(described_class.last_process?).to be(true)
     end
 
-    it 'is false for any non-first worker regardless of PARALLEL_TEST_GROUPS' do
+    it 'is false for a non-first worker in a regular parallel run' do
       ENV['TEST_ENV_NUMBER'] = '2'
       require 'parallel_tests'
 
@@ -373,6 +374,58 @@ RSpec.describe TestSift::RSpec::ParallelTests do
     end
   end
 
+  describe '.peer_example_ids' do
+    let(:other) { File.join(File.dirname(cache_path), 'parallel_tests_2') }
+
+    before do
+      ENV['PARALLEL_PID_FILE'] = 'current'
+      ENV['PARALLEL_TEST_GROUPS'] = '2'
+      FileUtils.mkdir_p([cache_path, other])
+    end
+
+    it 'forgoes skips when --only-group reports one process even for multiple groups' do
+      ENV['PARALLEL_TEST_GROUPS'] = '1'
+      expect(described_class.peer_example_ids(['a'], wait: true)).to be_nil
+    end
+
+    it 'announces cold workers and returns only the identities discovered by other workers on a warm run' do
+      allow(TestSift).to receive(:cache_path).and_return(other)
+      described_class.peer_example_ids(%w[b shared], wait: false)
+      allow(TestSift).to receive(:cache_path).and_return(cache_path)
+
+      expect(described_class.peer_example_ids(%w[a shared], wait: true)).to eq(Set['b', 'shared'])
+    end
+
+    it 'waits for a late peer even when its selection is empty' do
+      allow(described_class).to receive(:sleep).with(0.01) do
+        allow(TestSift).to receive(:cache_path).and_return(other)
+        described_class.peer_example_ids([], wait: false)
+        allow(TestSift).to receive(:cache_path).and_return(cache_path)
+      end
+
+      expect(described_class.peer_example_ids(['a'], wait: true)).to be_empty
+      expect(described_class).to have_received(:sleep).once
+    end
+
+    it 'rejects a stale worker list and abandons skips at the deadline' do
+      allow(TestSift).to receive(:cache_path).and_return(other)
+      described_class.peer_example_ids(['old'], wait: false)
+      ENV['PARALLEL_PID_FILE'] = 'new'
+      allow(TestSift).to receive(:cache_path).and_return(cache_path)
+      allow(Process).to receive(:clock_gettime).and_call_original
+      allow(Process).to receive(:clock_gettime).with(Process::CLOCK_MONOTONIC).and_return(0, 2)
+
+      expect(described_class.peer_example_ids(['a'], wait: true)).to be_nil
+      expect(logger).to have_received(:warn).with(/missing worker identities/)
+    end
+
+    it 'abandons skips if the worker cannot publish its identities' do
+      allow(File).to receive(:rename).and_raise(Errno::EACCES)
+      expect(described_class.peer_example_ids(['a'], wait: true)).to be_nil
+      expect(logger).to have_received(:warn).with(/Running all selected examples/)
+    end
+  end
+
   describe '.finalize!' do
     before do
       ENV['TEST_ENV_NUMBER'] = ''
@@ -381,7 +434,7 @@ RSpec.describe TestSift::RSpec::ParallelTests do
       require 'parallel_tests'
       allow(ParallelTests).to receive(:wait_for_other_processes_to_finish)
       allow(described_class).to receive(:wait_for_peer_done_markers!)
-      allow(described_class).to receive(:merge_snapshot!)
+      allow(described_class).to receive(:merge_snapshot!).and_return(:merged)
       allow(described_class).to receive(:merge_coverage!)
       allow(described_class).to receive(:emit_merged_reporters!)
       allow(described_class).to receive(:purge_worker_dirs!)
@@ -391,6 +444,79 @@ RSpec.describe TestSift::RSpec::ParallelTests do
       ENV.delete('TEST_ENV_NUMBER')
       ENV.delete('PARALLEL_TEST_GROUPS')
       expect(described_class.finalize!).to be(false)
+    end
+
+    context 'with selected groups' do
+      let(:pids) { double(all: [31, 32]) }
+
+      before do
+        ENV['PARALLEL_TEST_GROUPS'] = '1'
+        ENV['PARALLEL_PID_FILE'] = 'selected'
+        ENV['TEST_ENV_NUMBER'] = '3'
+        allow(ParallelTests).to receive(:pids).and_return(pids)
+        allow(Process).to receive(:pid).and_return(31)
+        described_class.setup!
+      end
+
+      it 'merges only when all registered groups finish, even if the launcher list is empty' do
+        ENV['TEST_ENV_NUMBER'] = '2'
+        allow(Process).to receive(:pid).and_return(32)
+        described_class.setup!
+        allow(pids).to receive(:all).and_return([])
+        expect(described_class.finalize!).to be(false)
+        expect(described_class).not_to have_received(:merge_snapshot!)
+
+        allow(Process).to receive(:pid).and_return(31)
+        allow(pids).to receive(:all).and_return([31, 32])
+        expect(described_class.finalize!).to be(true)
+        expect(described_class).to have_received(:merge_snapshot!).once
+        expect(ParallelTests).not_to have_received(:wait_for_other_processes_to_finish)
+        expect(File).not_to exist(lock_file)
+      end
+
+      it 'retries inconsistent launcher reads and waits for a late registration' do
+        allow(pids).to receive(:all).and_return([], [31, 32], [31, 32])
+        calls = 0
+        allow(described_class).to receive(:sleep) do
+          calls += 1
+          next unless calls == 2
+
+          allow(Process).to receive(:pid).and_return(32)
+          described_class.setup!
+          allow(Process).to receive(:pid).and_return(31)
+        end
+
+        expect(described_class.finalize!).to be(false)
+        expect(calls).to eq(2)
+        expect(described_class).not_to have_received(:merge_snapshot!)
+      end
+
+      it 'bounds the wait for a process that did not start TestSift' do
+        allow(Process).to receive(:clock_gettime).and_call_original
+        allow(Process).to receive(:clock_gettime).with(Process::CLOCK_MONOTONIC).and_return(0, 0, 2)
+        allow(pids).to receive(:all).and_raise(JSON::ParserError)
+        expect(described_class.finalize!).to be(true)
+        expect(described_class).to have_received(:merge_snapshot!).once
+        expect(described_class).not_to have_received(:purge_worker_dirs!)
+        expect(File).to exist(lock_file)
+
+        allow(Process).to receive(:pid).and_return(32)
+        allow(pids).to receive(:all).and_return([32])
+        described_class.setup!
+        expect(described_class.finalize!).to be(true)
+        expect(described_class).to have_received(:merge_snapshot!).twice
+        expect(described_class).to have_received(:purge_worker_dirs!).once
+        expect(File).not_to exist(lock_file)
+      end
+
+      it 'ignores participants from an earlier invocation' do
+        ENV['PARALLEL_PID_FILE'] = 'current'
+        allow(Process).to receive(:pid).and_return(32)
+        allow(pids).to receive(:all).and_return([32])
+        described_class.setup!
+        expect(described_class.finalize!).to be(true)
+        expect(described_class).to have_received(:merge_snapshot!).once
+      end
     end
 
     it 'is a no-op when this process is not the first worker' do
@@ -413,6 +539,12 @@ RSpec.describe TestSift::RSpec::ParallelTests do
       # spec (parallel_tests_1 in the helper); the non-elected
       # branch still routes through that stub, so .done lands there.
       expect(File).to exist(File.join(cache_path, described_class::DONE_MARKER_FILENAME))
+    end
+
+    it 'does not replay reports or warnings when no worker saved a snapshot' do
+      allow(described_class).to receive(:merge_snapshot!).and_return(nil)
+      described_class.finalize!
+      expect(described_class).not_to have_received(:emit_merged_reporters!)
     end
 
     it 'runs the merge + cleanup sequence on the first (elected) worker' do
@@ -496,24 +628,7 @@ RSpec.describe TestSift::RSpec::ParallelTests do
       allow(TestSift).to receive(:rails?).and_return(false)
     end
 
-    it 'is a no-op for non-:json storage backends (SqliteBackend)' do
-      allow(TestSift).to receive(:storage_backend).and_return(:sqlite)
-      expect(TestSift::Reporters::Registry).not_to receive(:emit_all)
-
-      described_class.emit_merged_reporters!
-    end
-
-    it 'returns early when load_graph yields no merged snapshot' do
-      backend = instance_double(TestSift::Storage::JsonBackend, load_graph: nil)
-      allow(TestSift::Storage::JsonBackend).to receive(:new).and_return(backend)
-      expect(TestSift::Reporters::Registry).not_to receive(:emit_all)
-
-      described_class.emit_merged_reporters!
-    end
-
     it 'emits the registry against the merged snapshot at the top-level report dir' do
-      backend = instance_double(TestSift::Storage::JsonBackend, load_graph: merged_snapshot)
-      allow(TestSift::Storage::JsonBackend).to receive(:new).and_return(backend)
       expect(TestSift::Reporters::Registry).to receive(:emit_all).with(
         hash_including(
           configuration: TestSift,
@@ -523,15 +638,13 @@ RSpec.describe TestSift::RSpec::ParallelTests do
         )
       )
 
-      described_class.emit_merged_reporters!
+      described_class.emit_merged_reporters!(merged_snapshot)
     end
 
     it 'logs and continues on StandardError (purge / lock cleanup not blocked)' do
-      backend = instance_double(TestSift::Storage::JsonBackend)
-      allow(backend).to receive(:load_graph).and_raise(StandardError, 'boom')
-      allow(TestSift::Storage::JsonBackend).to receive(:new).and_return(backend)
+      allow(TestSift::Reporters::Registry).to receive(:emit_all).and_raise(StandardError, 'boom')
 
-      expect { described_class.emit_merged_reporters! }.not_to raise_error
+      expect { described_class.emit_merged_reporters!(merged_snapshot) }.not_to raise_error
       expect(logger).to have_received(:warn).with(/merged reporter emission failed/)
     end
   end
@@ -543,8 +656,21 @@ RSpec.describe TestSift::RSpec::ParallelTests do
     before do
       ENV['TEST_ENV_NUMBER'] = '1'
       ENV['PARALLEL_TEST_GROUPS'] = '2'
-      FileUtils.mkdir_p(File.join(base_dir, 'parallel_tests_1'))
-      FileUtils.mkdir_p(File.join(base_dir, 'parallel_tests_2'))
+      ENV['PARALLEL_PID_FILE'] = 'current run'
+      %w[1 2].each do |worker|
+        allow(TestSift).to receive(:cache_path).and_return(File.join(base_dir, "parallel_tests_#{worker}"))
+        described_class.touch_done!(snapshot_saved: true)
+      end
+      allow(TestSift).to receive(:cache_path).and_return(cache_path)
+    end
+
+    it 'ignores old worker snapshots and workers that finished without saving' do
+      ENV['PARALLEL_PID_FILE'] = 'another run'
+      described_class.touch_done!(snapshot_saved: false)
+      allow(TestSift::Storage::JsonBackend).to receive(:new)
+
+      expect(described_class.merge_snapshot!).to be_nil
+      expect(TestSift::Storage::JsonBackend).not_to have_received(:new)
     end
 
     it 'is a no-op when no peer directories exist' do
@@ -586,13 +712,19 @@ RSpec.describe TestSift::RSpec::ParallelTests do
       expect(logger).not_to have_received(:debug)
     end
 
-    it 'is a no-op when storage_backend is not :json (sqlite has no JSON merge surface)' do
-      allow(TestSift).to receive(:storage_backend).and_return(:sqlite)
-      allow(TestSift::Storage::JsonBackend).to receive(:new)
+    it 'reports SQLite collisions across workers without writing a JSON cache' do
+      allow(TestSift).to receive_messages(storage_backend: :sqlite, fail_on_duplicates: true)
+      %w[a b].each_with_index do |host, i|
+        path = File.join(base_dir, "parallel_tests_#{i + 1}")
+        entry = { file_name: host, line_number: 4, description: 'shared', rspec_id: host }
+        snapshot = TestSift::Storage::Snapshot.new(all_examples: { 'same' => entry })
+        backend = instance_double(TestSift::Storage::SqliteBackend, load_graph: snapshot)
+        allow(TestSift::Storage::Backend).to receive(:build).with(cache_path: path).and_return(backend)
+      end
 
-      described_class.merge_snapshot!
-
-      expect(TestSift::Storage::JsonBackend).not_to have_received(:new)
+      expect(described_class.merge_snapshot!).to be_nil
+      expect(logger).to have_received(:warn).once.with(a_string_including('a:4 shared', 'b:4 shared'))
+      expect(File).not_to exist(File.join(base_dir, 'last_run.json'))
     end
   end
 

@@ -32,10 +32,10 @@ RSpec.describe TestSift::RSpec::RunnerHook do
   let(:logger)     { spy('logger') }
   let(:world)      { double('RSpec.world') }
 
-  let(:example_group) { double('ExampleGroup') }
+  let(:example_group) { double('ExampleGroup', examples: []) }
   let(:example_metadata) { { file_path: 'spec/foo_spec.rb' } }
   let(:example) do
-    double('Example', object_id: 1001, metadata: example_metadata, description: 'does things',
+    double('Example', id: 'spec/foo_spec.rb[1:1]', metadata: example_metadata, description: 'does things',
                       example_group: double('EG', parent_groups: [example_group]))
   end
   let(:tracer_example) { { example_id: 'ex1' } }
@@ -44,8 +44,7 @@ RSpec.describe TestSift::RSpec::RunnerHook do
     allow(RSpec).to receive(:world).and_return(world)
     allow(TestSift).to receive(:running=)
     allow(TestSift).to receive(:no_examples=)
-    allow(TestSift).to receive(:duplicate_examples=)
-    allow(TestSift).to receive_messages(engine: engine, logger: logger, fail_on_duplicates: false,
+    allow(TestSift).to receive_messages(engine: engine, logger: logger,
                                         ignore_spec_file?: false)
     allow(TestSift::Example).to receive(:from).and_return(tracer_example)
     allow(TestSift::RSpec::Metadata).to receive(:tracks_for).and_return(files: Set.new, env: Set.new)
@@ -75,6 +74,13 @@ RSpec.describe TestSift::RSpec::RunnerHook do
     context 'when there are zero examples' do
       before { allow(world).to receive(:example_count).and_return(0) }
 
+      it 'publishes an empty selection to peers without waiting' do
+        allow(TestSift).to receive(:parallel_tests?).and_return(true)
+        allow(TestSift::RSpec::ParallelTests).to receive(:peer_example_ids)
+        runner.run_specs([])
+        expect(TestSift::RSpec::ParallelTests).to have_received(:peer_example_ids).with([], wait: false)
+      end
+
       it 'flips the no_examples + running flags and returns the exit code from super' do
         expect(runner.run_specs([:group_a])).to eq(:super_result)
         expect(TestSift).to have_received(:running=).with(true)
@@ -87,24 +93,16 @@ RSpec.describe TestSift::RSpec::RunnerHook do
       let(:colliding_metadata) { { file_path: 'spec/user_spec.rb' } }
       let(:unique_metadata) { { file_path: 'spec/user_spec.rb' } }
       let(:colliding_example) do
-        double('CollidingExample', metadata: colliding_metadata, description: 'collides',
+        double('CollidingExample', id: 'a', metadata: colliding_metadata, description: 'collides',
                                    example_group: double('EG', parent_groups: [example_group]))
       end
       let(:unique_example) do
-        double('UniqueExample', metadata: unique_metadata, description: 'is unique',
+        double('UniqueExample', id: 'b', metadata: unique_metadata, description: 'is unique',
                                 example_group: double('EG', parent_groups: [example_group]))
-      end
-      let(:duplicate_entries) do
-        [
-          { example_id: 'dup-id', file_name: 'spec/user_spec.rb', line_number: 6,
-            full_description: 'User is valid' },
-          { example_id: 'dup-id', file_name: 'spec/user_spec.rb', line_number: 7,
-            full_description: 'User is valid' }
-        ]
       end
 
       before do
-        allow(world).to receive(:example_count).and_return(2, 1)
+        allow(world).to receive(:example_count).and_return(2, 2)
         allow(world).to receive(:filtered_examples)
           .and_return(example_group => [colliding_example, unique_example])
         allow(world).to receive(:instance_variable_set)
@@ -112,113 +110,39 @@ RSpec.describe TestSift::RSpec::RunnerHook do
           .and_return(example_id: 'dup-id')
         allow(TestSift::Example).to receive(:from).with(unique_example)
           .and_return(example_id: 'unique-id')
-        allow(engine).to receive(:duplicate_examples).and_return('dup-id' => duplicate_entries)
-        allow(TestSift).to receive(:fail_on_duplicates).and_return(true)
+        allow(engine).to receive(:duplicate_examples).and_return('dup-id' => [{}, {}])
       end
 
-      it 'logs the summary line, the identity hash, the colliding examples, and a remediation hint' do
-        runner.run_specs([:original])
-
-        expect(logger).to have_received(:error).with(
-          a_string_including('2 duplicate example(s) across 1 identity hash(es)')
-            .and(a_string_including('dup-id'))
-            .and(a_string_including('spec/user_spec.rb:6 User is valid'))
-            .and(a_string_including('spec/user_spec.rb:7 User is valid'))
-            .and(a_string_including('distinct descriptions'))
-        )
-      end
-
-      it 'flips TestSift.duplicate_examples to the fail_on_duplicates value' do
-        runner.run_specs([:original])
-
-        expect(TestSift).to have_received(:duplicate_examples=).with(true)
-      end
-
-      it 'drops only the colliding examples and still runs the rest of the suite' do
+      it 'runs collisions without tracking them, even if the engine would skip their identity' do
+        allow(engine).to receive(:run_example?).with('dup-id').and_return(false)
         runner.run_specs([:original])
 
         expect(world).to have_received(:instance_variable_set)
-          .with(:@filtered_examples, example_group => [unique_example])
+          .with(:@filtered_examples, example_group => [colliding_example, unique_example])
+        expect(colliding_metadata).not_to have_key(:testsift_example_id)
+        expect(engine).not_to have_received(:on_example_skipped)
         expect(runner.super_calls.last).to eq([example_group])
       end
 
-      it 'drops a group entirely when every one of its examples collides' do
+      it 'keeps a group of only duplicates' do
         allow(world).to receive(:filtered_examples).and_return(example_group => [colliding_example])
 
         runner.run_specs([:original])
 
-        expect(world).to have_received(:instance_variable_set).with(:@filtered_examples, {})
-        expect(world).to have_received(:instance_variable_set).with(:@example_groups, [])
-        expect(runner.super_calls.last).to eq([])
+        expect(runner.super_calls.last).to eq([example_group])
       end
 
-      it 'labels a colliding example file:line description, preferring the rerun location' do
-        label = runner.send(
-          :_testsift_example_label,
-          rerun_file_name: 'spec/a_spec.rb', rerun_line_number: 9,
-          file_name: 'spec/support/shared.rb', line_number: 99,
-          full_description: 'Thing behaves like shared '
-        )
+      it 'keeps the top-level group and an empty list for intermediate groups' do
+        leaf = double('LeafGroup', examples: [])
+        allow(world).to receive(:filtered_examples).and_return(leaf => [colliding_example, unique_example])
 
-        expect(label).to eq('spec/a_spec.rb:9 Thing behaves like shared')
-      end
+        runner.run_specs([:original])
 
-      it 'returns a Hash with a default block so intermediate describe groups do not NPE in example_count' do
-        # rspec-core's RSpec::Core::World#example_count walks
-        # g.descendants for every top-level group and reads
-        # e.filtered_examples (= world.filtered_examples[e]) on each
-        # descendant. Intermediate groups (a `describe` containing only
-        # nested `describe`s, no direct `it`s) have no entry in the
-        # kept Hash. A plain Hash returns nil for those keys; the
-        # missing-key lookup then NPEs in
-        # `inject(0) { |a, e| a + e.filtered_examples.size }`. The
-        # default block returns [] (.size == 0) matching what
-        # _testsift_build_filter_decision's to_run already does.
-        # Issue: avmnu-sng/rspec-tracer#218.
-        surviving_metadata = { testsift_example_id: 'unique-id', file_path: 'spec/a_spec.rb' }
-        leaf_group = double('LeafGroup')
-        survivor = double('Survivor', metadata: surviving_metadata, description: 'unique',
-                                      example_group: double('EG', parent_groups: [leaf_group]))
-        intermediate_group = double('IntermediateGroup')
-        allow(engine).to receive(:duplicate_examples)
-          .and_return('dup-id' => duplicate_entries)
-        examples_map = { leaf_group => [survivor] }
-
-        kept_map, kept_groups = runner.send(
-          :_testsift_drop_duplicate_examples, examples_map, [leaf_group]
-        )
-
-        expect(kept_map[leaf_group]).to eq([survivor])
-        expect(kept_groups).to eq([leaf_group])
-        # Load-bearing assertion: missing-key lookup returns [] not nil.
-        expect(kept_map.default_proc).not_to be_nil
-        expect(kept_map[intermediate_group]).to eq([])
-      end
-
-      it 'keeps a nested top-level group whose leaf describe still has surviving examples' do
-        # RSpec.world.filtered_examples is keyed by LEAF groups while
-        # run_specs' group list holds TOP-LEVEL groups
-        # (`example.example_group.parent_groups.last`). For any spec
-        # file with nested describes those two sets are disjoint, so
-        # the drop path must map survivors back to their top-level
-        # parent instead of requiring the top-level group to be a
-        # kept_map key. Regression: with one colliding pair anywhere
-        # in the suite, every nested spec file was dropped wholesale
-        # (refinery soak: "running 68 examples (actual: 399,
-        # skipped: 331)").
-        top_group = double('TopLevelGroup')
-        leaf_group = double('LeafGroup')
-        survivor_metadata = { testsift_example_id: 'unique-id', file_path: 'spec/a_spec.rb' }
-        survivor = double('Survivor', metadata: survivor_metadata, description: 'unique',
-                                      example_group: double('EG', parent_groups: [leaf_group, top_group]))
-        examples_map = { leaf_group => [survivor] }
-
-        kept_map, kept_groups = runner.send(
-          :_testsift_drop_duplicate_examples, examples_map, [top_group]
-        )
-
-        expect(kept_map[leaf_group]).to eq([survivor])
-        expect(kept_groups).to eq([top_group])
+        expect(runner.super_calls.last).to eq([example_group])
+        expect(world).to have_received(:instance_variable_set).with(:@filtered_examples, anything) do |_, selected|
+          expect(selected[leaf]).to eq([colliding_example, unique_example])
+          expect(selected[example_group]).to eq([])
+        end
       end
     end
 
@@ -232,7 +156,8 @@ RSpec.describe TestSift::RSpec::RunnerHook do
       it 'registers the example, updates metadata, and delegates to super with the filtered set' do
         runner.run_specs([])
 
-        expect(engine).to have_received(:register_example).with(hash_including(run_reason: 'No cache'))
+        expect(engine).to have_received(:register_example)
+          .with(hash_including(run_reason: 'No cache', rspec_id: 'spec/foo_spec.rb[1:1]'))
         expect(example_metadata).to include(testsift_example_id: 'ex1')
         expect(example_metadata[:description]).to include('(No cache)')
         expect(world).to have_received(:instance_variable_set)
@@ -250,6 +175,49 @@ RSpec.describe TestSift::RSpec::RunnerHook do
         allow(world).to receive(:filtered_examples).and_return(example_group => [example])
         allow(world).to receive(:instance_variable_set)
         allow(engine).to receive(:run_example?).with('ex1').and_return(false)
+        allow(RSpec.configuration).to receive(:files_to_run).and_return(['spec/foo_spec.rb'])
+        example_metadata[:absolute_file_path] = File.expand_path('spec/foo_spec.rb')
+      end
+
+      context 'with a warm cache on a parallel worker' do
+        before do
+          allow(TestSift).to receive(:parallel_tests?).and_return(true)
+          allow(engine).to receive(:previous_snapshot_loaded?).and_return(true)
+        end
+
+        it 'runs a directly assigned example also loaded by another worker' do
+          allow(TestSift::RSpec::ParallelTests).to receive(:peer_example_ids).with(['ex1'], wait: true)
+            .and_return(Set['ex1'])
+          runner.run_specs([])
+          expect(engine).not_to have_received(:on_example_skipped)
+          expect(tracer_example[:run_reason]).to eq('Unverified example identity')
+        end
+
+        it 'runs every selected example if the peer list is unavailable' do
+          allow(TestSift::RSpec::ParallelTests).to receive(:peer_example_ids).and_return(nil)
+          runner.run_specs([])
+          expect(engine).not_to have_received(:on_example_skipped)
+          expect(runner.super_calls.last).to eq([example_group])
+        end
+
+        it 'skips examples unique to this worker' do
+          allow(TestSift::RSpec::ParallelTests).to receive(:peer_example_ids).and_return(Set['other'])
+          runner.run_specs([])
+          expect(engine).to have_received(:on_example_skipped).with('ex1')
+        end
+      end
+
+      it 'can skip a shared example whose identity includes its host' do
+        example_metadata[:absolute_file_path] = File.expand_path('spec/helper.rb')
+        tracer_example[:shared_group] = ['./spec/foo_spec.rb']
+        runner.run_specs([])
+        expect(engine).to have_received(:on_example_skipped).with('ex1')
+      end
+
+      it 'can reuse a helper example from the same known host in a serial run' do
+        tracer_example.merge!(file_name: '/helper.rb', rerun_file_name: '/foo_spec.rb')
+        runner.run_specs([])
+        expect(engine).to have_received(:on_example_skipped).with('ex1')
       end
 
       it 'registers the discovered example before notifying the engine of the skip' do
@@ -285,7 +253,7 @@ RSpec.describe TestSift::RSpec::RunnerHook do
       end
 
       it 'registers every discovered test before ENV decisions and selection' do
-        second = double('SecondExample', metadata: { file_path: 'spec/bar_spec.rb' },
+        second = double('SecondExample', id: 'second', metadata: { file_path: 'spec/bar_spec.rb' },
                                          description: 'another', example_group: example.example_group)
         allow(world).to receive(:filtered_examples).and_return(example_group => [example, second])
         allow(TestSift::Example).to receive(:from).with(second).and_return(example_id: 'ex2')
@@ -296,6 +264,30 @@ RSpec.describe TestSift::RSpec::RunnerHook do
         expect(engine).to have_received(:apply_env_filter_decisions).ordered
         expect(engine).to have_received(:run_example?).with('ex1').ordered
         expect(engine).to have_received(:run_example?).with('ex2').ordered
+      end
+
+      it 'checks excluded siblings for collisions without running them or registering unrelated examples' do
+        sibling = double('Sibling', metadata: example_metadata.dup)
+        other = double('Other', metadata: example_metadata.dup)
+        allow(example_group).to receive(:examples).and_return([example, sibling, other])
+        allow(TestSift::Example).to receive(:from).with(sibling).and_return(example_id: 'ex1', line_number: 2)
+        allow(TestSift::Example).to receive(:from).with(other).and_return(example_id: 'other')
+
+        runner.run_specs([])
+
+        expect(engine).to have_received(:register_example).with(hash_including(line_number: 2))
+        expect(engine).not_to have_received(:register_example).with(hash_including(example_id: 'other'))
+        expect(world).to have_received(:instance_variable_set).with(:@filtered_examples, example_group => [example])
+      end
+
+      it 'leaves ignored spec files out of the excluded sibling check' do
+        ignored = double('Ignored', metadata: { file_path: 'ignored.rb' })
+        allow(example_group).to receive(:examples).and_return([example, ignored])
+        allow(TestSift).to receive(:ignore_spec_file?).with('ignored.rb').and_return(true)
+
+        runner.run_specs([])
+
+        expect(TestSift::Example).not_to have_received(:from).with(ignored)
       end
 
       it 'does not read tracks for ignored spec files' do

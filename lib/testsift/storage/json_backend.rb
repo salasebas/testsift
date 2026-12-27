@@ -1,6 +1,5 @@
 # frozen_string_literal: true
 
-require 'digest/md5'
 require 'fileutils'
 require 'json'
 require 'set'
@@ -377,26 +376,22 @@ module TestSift
 
         return nil if peer_snapshots.empty?
 
-        merged = Merger.call(peer_snapshots, schema_version: schema_version)
+        previous = load_graph(schema_version: schema_version)
+        merged = Merger.call(peer_snapshots, schema_version: schema_version, previous_examples: previous&.all_examples)
         save_graph(merged, schema_version: schema_version)
         merged
       end
 
-      # Stateless snapshot union. parallel_tests partitions spec files
-      # across workers, so example IDs are disjoint in practice - the
-      # merge collision rules (first-wins for metadata, sum-of-ints for
-      # per-line coverage) only fire on collaborating workers that
-      # happened to observe the same input file.
       module Merger
         # Internal helper for the tracer pipeline.
         # @api private
-        def self.call(snapshots, schema_version:)
+        def self.call(snapshots, schema_version:, previous_examples: nil)
           state = empty_state
           snapshots.each { |s| absorb(state, s) }
 
+          state[:all_examples], state[:duplicate_examples] = Snapshot.merge_examples(snapshots)
+          state[:all_examples] = previous_examples.merge(state[:all_examples]) if previous_examples
           state[:reverse_dependency] = reverse_of(state[:dependency])
-          state[:run_id] = Digest::MD5.hexdigest(state[:all_examples].keys.sort.to_json)
-          state[:cache_hit_reason] = state[:filtered_examples].values.tally
 
           build_merged_snapshot(state, schema_version: schema_version)
         end
@@ -404,9 +399,8 @@ module TestSift
         # Internal helper for the tracer pipeline.
         # @api private
         def self.build_merged_snapshot(state, schema_version:)
-          Snapshot.new(
+          Snapshot.from_run(
             schema_version: schema_version,
-            run_id: state[:run_id],
             all_examples: state[:all_examples],
             duplicate_examples: state[:duplicate_examples],
             interrupted_examples: state[:interrupted_examples],
@@ -422,7 +416,6 @@ module TestSift
             wsi_snapshot: state[:wsi_snapshot],
             env_snapshot: state[:env_snapshot],
             env_dependency: state[:env_dependency],
-            cache_hit_reason: state[:cache_hit_reason],
             filtered_examples: state[:filtered_examples]
           )
         end
@@ -431,8 +424,6 @@ module TestSift
         # @api private
         def self.empty_state
           {
-            all_examples: {},
-            duplicate_examples: Hash.new { |h, k| h[k] = [] },
             interrupted_examples: Set.new,
             flaky_examples: Set.new,
             failed_examples: Set.new,
@@ -456,10 +447,6 @@ module TestSift
         # scatter the merge contract.
         # rubocop:disable Metrics/AbcSize, Metrics/CyclomaticComplexity, Metrics/PerceivedComplexity
         def self.absorb(state, snapshot)
-          state[:all_examples].merge!(snapshot.all_examples || {}) { |_, v, _| v }
-          (snapshot.duplicate_examples || {}).each do |id, entries|
-            state[:duplicate_examples][id].concat(entries)
-          end
           state[:interrupted_examples].merge(snapshot.interrupted_examples || Set.new)
           state[:flaky_examples].merge(snapshot.flaky_examples || Set.new)
           state[:failed_examples].merge(snapshot.failed_examples || Set.new)
@@ -643,7 +630,7 @@ module TestSift
       # swap file doesn't confuse the prune math.
       def collect_run_dirs
         entries = Dir.children(@cache_path).filter_map do |name|
-          next if name.start_with?('.')
+          next if name.start_with?('.', 'parallel_tests_')
 
           path = File.join(@cache_path, name)
           next unless File.directory?(path)

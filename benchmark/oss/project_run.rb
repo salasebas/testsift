@@ -147,6 +147,7 @@ module OSSBenchmark
       Validation.new(row, @oracles[variant || 'base'], processes: @runner.expected_processes(@spec),
                                                        tracer_version: tracer_version(tracer)).apply
       row.delete(:skipped_ids)
+      row.delete(:duplicate_ids)
       @record.call(row)
       announce(row)
       row
@@ -266,16 +267,21 @@ module OSSBenchmark
       end
 
       run = File.join(cache, JSON.load_file(manifest).fetch('run_id'))
-      tracked = identities.to_set(&:last)
+      read_selection(run, identities)
+    rescue Errno::ENOENT, JSON::ParserError, KeyError => e
+      { cache_examples: 0, skipped_ids: [], cache_error: e.message }
+    end
+
+    def read_selection(run, identities)
+      duplicates = JSON.load_file(File.join(run, 'duplicate_examples.json'))
+      tracked = identities.to_set(&:last) - duplicates.keys
       cache_error = check_selection_files(run, tracked)
       stored = JSON.load_file(File.join(run, 'all_examples.json')).keys.to_set
       skipped = JSON.load_file(File.join(run, 'skipped_examples.json')).to_set
-      duplicates = JSON.load_file(File.join(run, 'duplicate_examples.json'))
       { cache_examples: stored.size, missing_cache_examples: (tracked - stored).size, cache_error: cache_error,
         duplicate_examples: duplicates.values.sum(&:size),
+        duplicate_ids: duplicates.values.flatten.filter_map { |entry| entry['rspec_id'] },
         skipped_ids: identities.filter_map { |id, key| id if skipped.include?(key) && !duplicates.key?(key) } }
-    rescue Errno::ENOENT, JSON::ParserError, KeyError => e
-      { cache_examples: 0, skipped_ids: [], cache_error: e.message }
     end
 
     def check_selection_files(run, tracked)

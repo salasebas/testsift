@@ -536,6 +536,16 @@ RSpec.describe TestSift::Storage::JsonBackend do
       expect(Dir.exist?(File.join(cache_path, 'run-4'))).to be(true)
     end
 
+    it 'excludes active workers from both the retention limit and deletion' do
+      worker = File.join(cache_path, 'parallel_tests_2')
+      FileUtils.mkdir_p(worker)
+      write_run('old', mtime: Time.now - 300)
+      write_run('current', mtime: Time.now - 100)
+      expect(backend.prune_run_dirs!(keep: 2)).to eq(0)
+      expect(backend.prune_run_dirs!(keep: 1)).to eq(1)
+      expect(Dir.children(cache_path)).to include('parallel_tests_2', 'current')
+    end
+
     it 'always keeps the dir that last_run.json points at, even if it is not newest' do
       write_run('run-live', mtime: Time.now - 1000)
       FileUtils.mkdir_p(File.join(cache_path, 'run-fresh-1'))
@@ -848,6 +858,37 @@ RSpec.describe TestSift::Storage::JsonBackend do
 
       expect(merged.all_examples).to eq({})
       expect(merged.dependency).to eq({})
+    end
+
+    it 'keeps a peer with an old cache from restoring a colliding identity' do
+      stale = make_snapshot(all_examples: { 'dup' => {} }, failed_examples: Set['dup'])
+      current = make_snapshot(duplicate_examples: { 'dup' => [{}, {}] })
+
+      merged = described_class.call([current, stale], schema_version: schema)
+
+      expect(merged.duplicate_examples.keys).to eq(['dup'])
+      expect(merged.all_examples).to be_empty
+      expect(merged.failed_examples).to be_empty
+    end
+
+    it 'carries forward unseen examples without mistaking them for current workers' do
+      previous = { 'stale' => { rspec_id: 'old' }, 'current' => { rspec_id: 'old' }, 'other' => {} }
+      peer = make_snapshot(all_examples: { 'current' => { rspec_id: 'new' } },
+                           duplicate_examples: { 'stale' => [{}, {}] })
+
+      merged = described_class.call([peer], schema_version: schema, previous_examples: previous)
+
+      expect(merged.all_examples).to eq('current' => { rspec_id: 'new' }, 'other' => {})
+      expect(merged.duplicate_examples).to eq('stale' => [{}, {}])
+    end
+
+    it 'includes every worker that discovered the same RSpec identity' do
+      peers = %w[a b c].map { |host| make_snapshot(all_examples: { 'dup' => { rspec_id: host } }) }
+
+      merged = described_class.call(peers, schema_version: schema)
+
+      expect(merged.all_examples).to be_empty
+      expect(merged.duplicate_examples['dup'].map { |entry| entry[:rspec_id] }).to eq(%w[a b c])
     end
 
     it 'concatenates duplicate_examples entries across peers' do

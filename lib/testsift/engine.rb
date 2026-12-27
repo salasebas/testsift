@@ -83,7 +83,6 @@ module TestSift
       @tracked_env_names = Set.new
       @config_tracked_env_names = Set.new # config-level subset (post-expansion)
       @previous_snapshot = nil
-      @run_id = nil
       @before_peek = nil
     end
 
@@ -127,7 +126,8 @@ module TestSift
     def register_example(example)
       example_id = example[:example_id]
       @registry.register(example_id, metadata: example, identity_hash: example_id)
-      example.replace(@all_examples.fetch(example_id, {}).merge(example))
+      previous = previous_example(example_id)
+      example.replace(previous.merge(example)) if previous
       @all_examples[example_id] = example
       @duplicate_examples[example_id] ||= []
       @duplicate_examples[example_id] << example
@@ -197,10 +197,19 @@ module TestSift
     # Internal method on the tracer pipeline.
     # @api private
     def deregister_duplicate_examples
-      @duplicate_examples.select! { |_, entries| entries.count > 1 }
-      return if @duplicate_examples.empty?
+      @duplicate_examples.select! do |id, entries|
+        next true if entries.size > 1
 
-      @all_examples.reject! { |id, _| @duplicate_examples.key?(id) }
+        previous = previous_example(id)
+        next false unless previous && previous[:rerun_file_name] != entries.first[:rerun_file_name]
+
+        if @read_cache_path
+          @filtered_examples[id] ||= 'Different example host'
+          next false
+        end
+        entries << previous.dup
+      end
+      @duplicate_examples.each_key { |id| @all_examples.delete(id) }
       self
     end
 
@@ -336,6 +345,10 @@ module TestSift
     end
 
     private
+
+    def previous_example(id)
+      @previous_snapshot&.all_examples&.[](id)
+    end
 
     # Read the config-level `track_env(*names)` accumulator,
     # expand any wildcard patterns against the live ENV via
@@ -555,7 +568,7 @@ module TestSift
     # backend. The merge happens at build_snapshot time via
     # merge_examples_coverage_with_previous instead.
     def seed_state_from_previous(prev)
-      seed_all_examples_from_previous(prev)
+      seed_all_examples_from_previous(prev) unless @read_cache_path
       seed_all_files_from_previous(prev)
       seed_graph_from_previous(prev)
     end

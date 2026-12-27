@@ -85,6 +85,13 @@ RSpec.describe TestSift::Reporters::Base do
       expect(reporter.no_op?).to be(true)
     end
 
+    it 'reports duplicates even when there are no cacheable examples' do
+      empty_snapshot.duplicate_examples = { 'same' => [{}, {}] }
+      reporter = described_class.new(snapshot: empty_snapshot, report_dir: tmp, run_metadata: {})
+
+      expect(reporter.no_op?).to be(false)
+    end
+
     it 'is false when at least one example is present' do
       reporter = described_class.new(snapshot: snapshot, report_dir: tmp, run_metadata: {})
 

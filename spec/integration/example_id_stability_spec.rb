@@ -307,10 +307,6 @@ RSpec.describe 'example_id stability across runs (issue #196)' do
 
     out, status = run_rspec_cold(spec)
 
-    # Each it { } gets a distinct intra-group ordinal, so the three do
-    # NOT collide into one identity hash. A naive line-strip would
-    # have collided them and tripped duplicate detection, which would
-    # then drop them from the run.
     expect(status.exitstatus).to eq(0), "expected all three to run:\n#{out}"
     expect(out).not_to include('duplicate example(s)')
     ids = report_payload['reports']['all_examples'].map { |entry| entry['id'] }
