@@ -94,7 +94,7 @@ module OSSBenchmark
       implementation = Object.const_get(tracer.fetch(:constant))
       implementation::Engine.prepend(FilterTiming)
       implementation.start
-      @telemetry[:tracer_started] = true
+      @telemetry[:tracer_started] = !implementation.engine.nil?
     end
 
     def record_filter_time(seconds)
@@ -108,7 +108,7 @@ module OSSBenchmark
 
     def end_selection
       elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - @started
-      return unless @telemetry[:tracer]
+      return unless @telemetry[:tracer_started]
 
       @telemetry[:rspec_filter_seconds] = elapsed
       @telemetry[:selection_seconds] = @telemetry.fetch(:filter_seconds) + elapsed

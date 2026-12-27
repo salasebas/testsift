@@ -71,15 +71,26 @@ module TestSift
     # call `SimpleCov.start` first; testsift warns at boot when
     # SimpleCov is loaded but not started.
     #
+    # If a worker sets `TEST_ENV_NUMBER` without `PARALLEL_TEST_GROUPS`,
+    # TestSift warns and leaves RSpec unmodified to protect the shared cache.
+    #
     # @return [void]
     def start
       return if defined?(@started) && @started
+
+      @started = true
+      if TestSift::RSpec::ParallelTests.uncoordinated_worker?
+        TestSift.logger.warn(
+          'TestSift disabled because TEST_ENV_NUMBER is set without PARALLEL_TEST_GROUPS. ' \
+          'Workers cannot safely merge the shared cache.'
+        )
+        return
+      end
 
       TestSift.running = false
       TestSift.pid = Process.pid
       @run_started_at = ::Time.now.utc
       @run_monotonic_start = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
-      @started = true
 
       TestSift.logger.debug "Started TestSift (pid: #{TestSift.pid})"
 

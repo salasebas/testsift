@@ -51,6 +51,15 @@ module ParallelTestsSpecHelpers
     end
   end
 
+  def run_worker(number)
+    env = { 'TEST_ENV_NUMBER' => number, 'PARALLEL_TEST_GROUPS' => nil }
+    out, status = Bundler.with_unbundled_env do
+      Open3.capture2e(env, 'bundle', 'exec', 'rspec', 'spec/discount_spec.rb', chdir: FIXTURE_ROOT)
+    end
+    expect(status).to be_success, out
+    out
+  end
+
   def scrub!
     FileUtils.rm_rf(SCRUB_PATHS)
   end
@@ -75,6 +84,22 @@ RSpec.describe 'parallel_tests v2 engine integration' do
     ParallelTestsSpecHelpers.scrub!
     example.run
     ParallelTestsSpecHelpers.scrub!
+  end
+
+  describe 'workers without PARALLEL_TEST_GROUPS' do
+    it 'warns and runs the first worker without publishing a partial cache' do
+      out = run_worker('')
+      expect(File).not_to exist(ParallelTestsSpecHelpers::CACHE_ROOT)
+      expect(out).to include('TEST_ENV_NUMBER', 'PARALLEL_TEST_GROUPS', '6 examples, 0 failures')
+    end
+
+    it 'runs a numbered worker without filtering or replacing the previous snapshot' do
+      run_parallel
+      previous = load_top_cache_file('all_examples.json')
+      out = run_worker('2')
+      expect(load_top_cache_file('all_examples.json')).to eq(previous)
+      expect(out).to include('6 examples, 0 failures')
+    end
   end
 
   describe 'cold parallel run' do
