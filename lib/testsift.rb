@@ -102,7 +102,7 @@ module TestSift
     # coverage output.
     def warn_on_simplecov_load_order_mistake
       return unless defined?(::SimpleCov)
-      return if ::SimpleCov.respond_to?(:running) && ::SimpleCov.running
+      return if Tracker::CoverageAdapter.simplecov_running?
 
       TestSift.logger.warn(
         'SimpleCov is loaded but not started. ' \
@@ -189,7 +189,7 @@ module TestSift
     # Internal method on the tracer pipeline.
     # @api private
     def setup_coverage
-      @simplecov = defined?(SimpleCov) && SimpleCov.running
+      @simplecov = Tracker::CoverageAdapter.simplecov_running?
 
       return if simplecov?
 

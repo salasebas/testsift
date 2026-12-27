@@ -94,8 +94,9 @@ RSpec.describe TestSift, '.setup_coverage + #coverage_modes (issue #195)' do
   describe '.setup_coverage when SimpleCov is running' do
     before do
       simplecov_stub = Module.new
-      simplecov_stub.singleton_class.define_method(:running) { true }
+      simplecov_stub.singleton_class.define_method(:pid) { Process.pid }
       stub_const('SimpleCov', simplecov_stub)
+      allow(Coverage).to receive(:running?).and_return(true)
       allow(Coverage).to receive(:start)
     end
 
@@ -103,6 +104,12 @@ RSpec.describe TestSift, '.setup_coverage + #coverage_modes (issue #195)' do
       described_class.send(:setup_coverage)
 
       expect(Coverage).not_to have_received(:start)
+    end
+
+    it 'recognizes SimpleCov without a running method' do
+      described_class.send(:setup_coverage)
+
+      expect(described_class.simplecov?).to be(true)
     end
 
     # rubocop:disable RSpec/ExampleLength
