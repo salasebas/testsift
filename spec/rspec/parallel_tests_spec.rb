@@ -232,19 +232,21 @@ RSpec.describe TestSift::RSpec::ParallelTests do
       write_marker(1, described_class::DONE_MARKER_FILENAME)
       write_marker(2, described_class::BOOT_MARKER_FILENAME)
       write_marker(2, described_class::DONE_MARKER_FILENAME)
+      expect(described_class).not_to receive(:sleep)
 
       expect { described_class.wait_for_peer_done_markers! }.not_to raise_error
       expect(logger).not_to have_received(:warn)
     end
 
     it 'returns immediately when no peer ever wrote .boot (single-process / inactive)' do
+      expect(described_class).not_to receive(:sleep)
       expect { described_class.wait_for_peer_done_markers! }.not_to raise_error
     end
 
     it 'logs the missing-peer warning and proceeds once the deadline elapses' do
       write_marker(2, described_class::BOOT_MARKER_FILENAME)
       stub_const("#{described_class}::PEER_DONE_DEADLINE_SECONDS", 0)
-      allow(described_class).to receive(:sleep)
+      expect(described_class).not_to receive(:sleep)
 
       expect { described_class.wait_for_peer_done_markers! }.not_to raise_error
       expect(logger).to have_received(:warn)
@@ -253,14 +255,11 @@ RSpec.describe TestSift::RSpec::ParallelTests do
 
     it 'returns once a previously-missing .done marker appears mid-poll' do
       write_marker(2, described_class::BOOT_MARKER_FILENAME)
-      polls = 0
-      allow(described_class).to receive(:sleep) do
-        polls += 1
-        write_marker(2, described_class::DONE_MARKER_FILENAME) if polls == 1
+      expect(described_class).to receive(:sleep).once do
+        write_marker(2, described_class::DONE_MARKER_FILENAME)
       end
 
       expect { described_class.wait_for_peer_done_markers! }.not_to raise_error
-      expect(polls).to eq(1)
       expect(logger).not_to have_received(:warn)
     end
   end
@@ -385,10 +384,12 @@ RSpec.describe TestSift::RSpec::ParallelTests do
 
     it 'forgoes skips when --only-group reports one process even for multiple groups' do
       ENV['PARALLEL_TEST_GROUPS'] = '1'
+      expect(described_class).not_to receive(:sleep)
       expect(described_class.peer_example_ids(['a'], wait: true)).to be_nil
     end
 
     it 'announces cold workers and returns only the identities discovered by other workers on a warm run' do
+      expect(described_class).not_to receive(:sleep)
       allow(TestSift).to receive(:cache_path).and_return(other)
       described_class.peer_example_ids(%w[b shared], wait: false)
       allow(TestSift).to receive(:cache_path).and_return(cache_path)
@@ -397,17 +398,17 @@ RSpec.describe TestSift::RSpec::ParallelTests do
     end
 
     it 'waits for a late peer even when its selection is empty' do
-      allow(described_class).to receive(:sleep).with(0.01) do
+      expect(described_class).to receive(:sleep).with(0.01).once do
         allow(TestSift).to receive(:cache_path).and_return(other)
         described_class.peer_example_ids([], wait: false)
         allow(TestSift).to receive(:cache_path).and_return(cache_path)
       end
 
       expect(described_class.peer_example_ids(['a'], wait: true)).to be_empty
-      expect(described_class).to have_received(:sleep).once
     end
 
     it 'rejects a stale worker list and abandons skips at the deadline' do
+      expect(described_class).not_to receive(:sleep)
       allow(TestSift).to receive(:cache_path).and_return(other)
       described_class.peer_example_ids(['old'], wait: false)
       ENV['PARALLEL_PID_FILE'] = 'new'
@@ -459,6 +460,7 @@ RSpec.describe TestSift::RSpec::ParallelTests do
       end
 
       it 'merges only when all registered groups finish, even if the launcher list is empty' do
+        expect(described_class).not_to receive(:sleep)
         ENV['TEST_ENV_NUMBER'] = '2'
         allow(Process).to receive(:pid).and_return(32)
         described_class.setup!
@@ -477,7 +479,7 @@ RSpec.describe TestSift::RSpec::ParallelTests do
       it 'retries inconsistent launcher reads and waits for a late registration' do
         allow(pids).to receive(:all).and_return([], [31, 32], [31, 32])
         calls = 0
-        allow(described_class).to receive(:sleep) do
+        expect(described_class).to receive(:sleep).with(0.01).twice do
           calls += 1
           next unless calls == 2
 
@@ -487,11 +489,11 @@ RSpec.describe TestSift::RSpec::ParallelTests do
         end
 
         expect(described_class.finalize!).to be(false)
-        expect(calls).to eq(2)
         expect(described_class).not_to have_received(:merge_snapshot!)
       end
 
       it 'bounds the wait for a process that did not start TestSift' do
+        expect(described_class).to receive(:sleep).with(0.01).once
         allow(Process).to receive(:clock_gettime).and_call_original
         allow(Process).to receive(:clock_gettime).with(Process::CLOCK_MONOTONIC).and_return(0, 0, 2)
         allow(pids).to receive(:all).and_raise(JSON::ParserError)
@@ -510,6 +512,7 @@ RSpec.describe TestSift::RSpec::ParallelTests do
       end
 
       it 'ignores participants from an earlier invocation' do
+        expect(described_class).not_to receive(:sleep)
         ENV['PARALLEL_PID_FILE'] = 'current'
         allow(Process).to receive(:pid).and_return(32)
         allow(pids).to receive(:all).and_return([32])
