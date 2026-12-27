@@ -45,6 +45,7 @@ module OSSBenchmark
     def run
       FileUtils.mkdir_p(@output)
       @gem_source = prepare_testsift
+      @docker_host = local_docker_host
       metadata = base_metadata
       @options.fetch(:projects).each do |name|
         run_project(name, metadata)
@@ -116,11 +117,21 @@ module OSSBenchmark
         docker: docker_version, **Host.description, projects: {} }.tap { |data| write_json('metadata.json', data) }
     end
 
+    def local_docker_host
+      output, status = Open3.capture2e('docker', 'context', 'inspect', '--format', '{{.Endpoints.docker.Host}}')
+      return unless status.success? && output.start_with?('unix:///')
+
+      "unix://#{File.realpath(output.strip.delete_prefix('unix://'))}"
+    rescue SystemCallError
+      nil
+    end
+
     def docker_version
-      output, status = Open3.capture2e('docker', 'version', '--format', '{{.Server.Version}}')
+      return 'unavailable' unless @docker_host
+
+      env = { 'DOCKER_CONTEXT' => nil, 'DOCKER_HOST' => @docker_host }
+      output, status = Open3.capture2e(env, 'docker', 'version', '--format', '{{.Server.Version}}')
       status.success? ? output.strip : 'unavailable'
-    rescue Errno::ENOENT
-      'unavailable'
     end
 
     def run_project(name, metadata)
@@ -130,7 +141,7 @@ module OSSBenchmark
       workspace = Workspace.new(spec, runner: runner(spec), workdir: @options.fetch(:workdir), gem_source: @gem_source,
                                       log: File.join(directory, 'setup.log'))
       warn "#{name}: preparing #{workspace.path}"
-      setup = workspace.prepare(lockfile_replay: replay_lockfile(name))
+      setup = workspace.prepare(lockfile_replay: replay_lockfile(name), docker_host: @docker_host)
       project = ProjectRun.new(self, workspace, directory)
       @projects[name] = project.state
       metadata[:projects][name] = project_metadata(spec, workspace, setup)

@@ -25,6 +25,7 @@ module OSSBenchmark
 
   class Workspace
     SERVICES = File.join(__dir__, 'services.yml')
+    SERVICE_LOCK = '/tmp/testsift-oss.lock'
 
     attr_reader :name, :spec, :path, :ruby_bin, :log
 
@@ -63,7 +64,7 @@ module OSSBenchmark
 
     def run(*args, env: {}, chdir: @path)
       env = ENV.slice(*PROXY_ENV).merge(env)
-      env = ENV.slice('DOCKER_HOST', 'DOCKER_CONTEXT', 'DOCKER_CONFIG').merge(env) if args.first == 'docker'
+      env = ENV.slice('DOCKER_CONFIG').merge(env, 'DOCKER_HOST' => @docker_host) if args.first == 'docker'
       output, status = Open3.capture2e(self.env(env), *args, chdir: chdir, unsetenv_others: true)
       File.open(@log, 'a') { |file| file.puts("$ #{args.join(' ')}\n#{output}") }
       return output if status.success?
@@ -80,8 +81,9 @@ module OSSBenchmark
       raise SetupError, "#{name}: install or put on PATH: #{missing.join(', ')}" unless missing.empty?
     end
 
-    def prepare(lockfile_replay:)
+    def prepare(lockfile_replay:, docker_host:)
       check_tools
+      lock_services(docker_host) unless spec.fetch('services').empty?
       verify_ports
       timings = {}
       timings[:checkout] = timed { checkout }
@@ -235,17 +237,23 @@ module OSSBenchmark
       raise SetupError, "#{name}: adding the tracers changed locked gems: #{changed.first(10).inspect}"
     end
 
+    def lock_services(docker_host)
+      raise SetupError, "#{name}: database services require local Docker" unless docker_host
+
+      @docker_host = docker_host
+      flags = File::RDONLY | File::CREAT | File::NOFOLLOW | File::NONBLOCK
+      @service_lock = File.open(SERVICE_LOCK, flags, 0o644)
+      return if @service_lock.stat.file? && @service_lock.flock(File::LOCK_EX | File::LOCK_NB)
+
+      raise SetupError, "#{name}: benchmark services already in use"
+    rescue SystemCallError => e
+      raise SetupError, "#{name}: cannot lock benchmark services: #{e.message}"
+    end
+
     def start_services
       services = spec.fetch('services')
       return if services.empty?
-
-      endpoint = run('docker', 'context', 'inspect', '--format', '{{.Endpoints.docker.Host}}').strip
-      raise SetupError, "#{name}: database services require local Docker" unless endpoint.start_with?('unix://')
-
-      @service_lock = File.open(SERVICES)
-      unless @service_lock.flock(File::LOCK_EX | File::LOCK_NB) && compose('ps', '-q', *services).strip.empty?
-        raise SetupError, "#{name}: benchmark services already in use"
-      end
+      raise SetupError, "#{name}: benchmark services already in use" unless compose('ps', '-q', *services).strip.empty?
 
       verify_ports
       @started_services = true
@@ -255,6 +263,7 @@ module OSSBenchmark
     def stop_services
       compose('stop', *spec.fetch('services')) if @started_services
     ensure
+      @started_services = false
       @service_lock&.close
     end
 

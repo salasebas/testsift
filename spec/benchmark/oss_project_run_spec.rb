@@ -70,6 +70,64 @@ RSpec.describe OSSBenchmark do
       end
     end
 
+    def service_workspace(name, directory)
+      project = YAML.safe_load_file(OSSBenchmark::MANIFEST).fetch('projects').fetch(name)
+      project['name'] = name
+      project['ruby'] = RUBY_VERSION
+      project['requires'] = []
+      described_class.new(project, runner: project.fetch('runners').fetch('rspec'), workdir: directory,
+                                   gem_source: '', log: File.join(directory, 'setup.log'))
+    end
+
+    it 'checks the published ports used by each Rails test environment', :aggregate_failures do
+      mastodon = service_workspace('mastodon', 'tmp')
+      discourse = service_workspace('discourse', 'tmp')
+      expect(mastodon.service_ports).to contain_exactly(Integer(mastodon.project_env.fetch('DB_PORT')), 6379)
+      ports = discourse.project_env.fetch_values('PGPORT', 'DISCOURSE_REDIS_PORT')
+      expect(discourse.service_ports).to match_array(ports.map(&:to_i))
+    end
+
+    context 'with local Docker' do
+      let(:directory) { Dir.mktmpdir }
+      let(:workspace) { service_workspace('mastodon', directory) }
+      let(:calls) { [] }
+
+      def endpoint
+        'unix:///tmp/first.sock'
+      end
+
+      before do
+        stub_const('OSSBenchmark::Workspace::SERVICE_LOCK', File.join(directory, 'services.lock'))
+        allow(workspace).to receive(:service_ports).and_return([])
+        allow(Open3).to receive(:capture2e) do |env, *args, **_options|
+          calls << [args, env.slice('DOCKER_HOST', 'DOCKER_CONTEXT')]
+          ['', instance_double(Process::Status, success?: true)]
+        end
+        workspace.lock_services(endpoint)
+      end
+
+      after do
+        workspace.stop_services
+        FileUtils.remove_entry(directory)
+      end
+
+      it 'rejects another checkout before it can start or stop services', :aggregate_failures do
+        stub_const('OSSBenchmark::Workspace::SERVICES', File.join(directory, 'other.yml'))
+        other = service_workspace('mastodon', File.join(directory, 'other'))
+        expect { other.prepare(lockfile_replay: nil, docker_host: endpoint) }.to raise_error(/already in use/)
+        other.stop_services
+        expect(calls).to be_empty
+      end
+
+      it 'pins Compose, Redis resets and cleanup to the initial Docker socket' do
+        workspace.start_services
+        ENV.update('DOCKER_CONTEXT' => 'another-context', 'DOCKER_HOST' => 'unix:///tmp/second.sock')
+        workspace.run(*workspace.spec.fetch('reset').first)
+        workspace.stop_services
+        expect(calls.map(&:last)).to eq(Array.new(4, { 'DOCKER_HOST' => endpoint }))
+      end
+    end
+
     def parallel_workspace(port)
       runner = { 'workers' => 1, 'redis_port_base' => port - 1 }
       described_class.new(spec, runner: runner, workdir: 'tmp', gem_source: '', log: nil)
@@ -90,7 +148,8 @@ RSpec.describe OSSBenchmark do
     end
 
     def expect_busy_port(project, port)
-      expect { project.prepare(lockfile_replay: nil) }.to raise_error(OSSBenchmark::SetupError, /port #{port}/)
+      expect { project.prepare(lockfile_replay: nil, docker_host: nil) }
+        .to raise_error(OSSBenchmark::SetupError, /port #{port}/)
     end
 
     %w[127.0.0.1 0.0.0.0 ::1 ::].each do |host|

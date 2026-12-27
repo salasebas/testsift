@@ -118,7 +118,7 @@ tasks:
   benchmark:oss:
     desc: >-
       Measure plain RSpec, rspec-tracer, and TestSift on the pinned OSS corpus
-      (benchmark/oss/corpus.yml), e.g. task benchmark:oss -- --projects rubocop --output tmp/oss/rubocop
+      (benchmark/oss/corpus.yml), e.g. task benchmark:oss -- --projects rubocop --suite smoke --output tmp/oss/rubocop
     cmds:
       - ruby benchmark/oss/run.rb {{.CLI_ARGS}}
 
