@@ -61,7 +61,11 @@ module OSSBenchmark
     end
 
     def workers(spec)
-      @options[:workers] || runner(spec).fetch('workers')
+      requested = @options[:workers] || runner(spec).fetch('workers')
+      paths = spec.fetch('suites').fetch(@options.fetch(:suite))
+      return requested if paths.empty? || paths.any? { |path| !path.end_with?('_spec.rb') }
+
+      [requested, paths.size].min
     end
 
     def expected_processes(spec)
@@ -149,8 +153,16 @@ module OSSBenchmark
     def replay_lockfile(name)
       return nil unless @options[:lockfiles]
 
-      JSON.load_file(@options[:lockfiles]).dig('projects', name, 'benchmark_lockfile', 'content') ||
+      metadata = JSON.load_file(@options[:lockfiles])
+      lock = metadata.dig('projects', name, 'benchmark_lockfile', 'content') ||
         raise(SetupError, "#{@options[:lockfiles]} has no lockfile for #{name}")
+      original = metadata.fetch('testsift')
+      unless original.except('path') == @testsift.except(:path).transform_keys(&:to_s)
+        raise SetupError, 'lockfile replay requires the same TestSift release or revision'
+      end
+      return lock unless @testsift[:path]
+
+      lock.sub("  remote: #{original.fetch('path')}\n") { "  remote: #{@testsift.fetch(:path)}\n" }
     end
 
     def project_metadata(spec, workspace, setup)
@@ -191,7 +203,7 @@ module OSSBenchmark
     flags.on('--projects LIST', Array) { |value| options[:projects] = value }
     flags.on('--suite NAME', 'full or a fixed subset named in corpus.yml') { |value| options[:suite] = value }
     flags.on('--cases LIST', Array, CASES.join(',')) { |value| options[:cases] = value }
-    flags.on('--tracers LIST', Array, TRACERS.keys.join(',')) { |value| options[:tracers] = value }
+    flags.on('--tracers LIST', Array, 'testsift (default), rspec-tracer, or both') { |value| options[:tracers] = value }
     flags.on('--changes LIST', Array, 'change names in corpus.yml; default: all') { |value| options[:changes] = value }
     flags.on('--runner NAME', 'runner named in corpus.yml') { |value| options[:runner] = value }
     flags.on('--workers N', Integer) { |value| options[:workers] = value }

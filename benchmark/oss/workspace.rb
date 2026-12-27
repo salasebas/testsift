@@ -14,9 +14,9 @@ module OSSBenchmark
   RSPEC_TRACER_VERSION = '2.0.0.rc.1'
   RUBY_ROOTS = ['~/.local/share/rv/rubies/ruby-%s', '~/.rubies/ruby-%s', '/opt/rubies/ruby-%s',
                 '~/.rbenv/versions/%s', '~/.asdf/installs/ruby/%s', '~/.local/share/mise/installs/ruby/%s'].freeze
-  STRIPPED_PREFIXES = %w[BUNDLE_ GEM_ TESTSIFT_ RSPEC_TRACER_].freeze
-  STRIPPED_ENV = %w[RUBYOPT RUBYLIB CI COVERAGE TEST_ENV_NUMBER PARALLEL_TEST_GROUPS
-                    PARALLEL_TEST_PROCESSORS].freeze
+  HOST_ENV = %w[HOME PATH USER LOGNAME TMPDIR LANG LC_ALL LC_CTYPE TERM SHELL
+                SSL_CERT_FILE SSL_CERT_DIR PKG_CONFIG_PATH SDKROOT DEVELOPER_DIR
+                XDG_CACHE_HOME COREPACK_HOME PNPM_HOME].freeze
 
   class SetupError < StandardError; end
 
@@ -36,7 +36,7 @@ module OSSBenchmark
     end
 
     def env(extra = {})
-      base = ENV.to_h.reject { |key, _| key.start_with?(*STRIPPED_PREFIXES) || STRIPPED_ENV.include?(key) }
+      base = ENV.slice(*HOST_ENV)
       base.merge('PATH' => "#{@ruby_bin}:#{ENV.fetch('PATH')}", 'BUNDLE_GEMFILE' => gemfile,
                  'BUNDLE_PATH' => @bundle_path).merge(project_env).merge(extra).compact
     end
@@ -161,7 +161,7 @@ module OSSBenchmark
       else
         FileUtils.cp(File.join(@path, 'Gemfile.lock'), benchmark_lock)
       end
-      run('bundle', 'install', '--jobs', '8', env: { 'BUNDLE_FROZEN' => 'false' })
+      run('bundle', 'install', '--jobs', '8', env: { 'BUNDLE_FROZEN' => (!lockfile_replay.nil?).to_s })
       run('bundle', 'check')
       verify_conservative_lock(benchmark_lock)
       return unless lockfile_replay && File.read(benchmark_lock) != lockfile_replay
@@ -278,6 +278,8 @@ module OSSBenchmark
     end
 
     def find_ruby(version)
+      return File.dirname(RbConfig.ruby) if RUBY_ENGINE == 'ruby' && version == RUBY_VERSION
+
       RUBY_ROOTS.each do |root|
         bin = File.join(File.expand_path(format(root, version)), 'bin')
         next unless File.executable?(File.join(bin, 'ruby'))

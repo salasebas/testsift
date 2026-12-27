@@ -13,6 +13,17 @@ module OSSBenchmark
       'rspec-tracer' => { gem: 'rspec-tracer', require: 'rspec_tracer', constant: 'RSpecTracer' }
     }.freeze
 
+    module FilterTiming
+      private
+
+      def compute_filter_decisions
+        started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        super
+      ensure
+        Boot.record_filter_time(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started)
+      end
+    end
+
     # Both tracers prepend run_specs and pass the selected groups to RSpec via super.
     module BeforeSelection
       def run_specs(groups)
@@ -80,8 +91,14 @@ module OSSBenchmark
       spec = Gem.loaded_specs.fetch(tracer.fetch(:gem))
       @telemetry[:tracer_version] = spec.version.to_s
       @telemetry[:tracer_path] = spec.full_gem_path
-      Object.const_get(tracer.fetch(:constant)).start
+      implementation = Object.const_get(tracer.fetch(:constant))
+      implementation::Engine.prepend(FilterTiming)
+      implementation.start
       @telemetry[:tracer_started] = true
+    end
+
+    def record_filter_time(seconds)
+      @telemetry[:filter_seconds] = seconds
     end
 
     def begin_selection(examples)
@@ -91,7 +108,10 @@ module OSSBenchmark
 
     def end_selection
       elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - @started
-      @telemetry[:selection_seconds] = elapsed if @telemetry[:tracer]
+      return unless @telemetry[:tracer]
+
+      @telemetry[:rspec_filter_seconds] = elapsed
+      @telemetry[:selection_seconds] = @telemetry.fetch(:filter_seconds) + elapsed
     end
 
     def completed

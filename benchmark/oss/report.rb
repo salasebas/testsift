@@ -139,14 +139,20 @@ module OSSBenchmark
     def markdown(summary, metadata)
       lines = ["# OSS benchmark #{metadata[:recorded_at]}", '',
                "Host: #{metadata[:cpu]}, #{metadata[:memory]}, #{metadata[:kernel]}. Docker #{metadata[:docker]}.",
-               "TestSift: #{metadata[:testsift].slice(:source, :version, :revision).values.join(' ')}. " \
-               "rspec-tracer: #{metadata.dig(:rspec_tracer, :version)}.", '']
+               "Tracers requested: #{tracer_versions(metadata)}.", '']
       summary[:cells].group_by { _1[:project] }.each do |project, cells|
         lines.concat(project_section(project, cells, metadata.dig(:projects, project)))
         lines.concat(comparison_section(summary[:comparisons].select { _1[:project] == project }))
       end
       lines.concat(problem_section(summary[:problems]))
       "#{lines.join("\n")}\n"
+    end
+
+    def tracer_versions(metadata)
+      metadata.fetch(:options).fetch(:tracers).map do |name|
+        version = name == 'testsift' ? metadata.fetch(:testsift) : metadata.fetch(:rspec_tracer)
+        "#{name} #{version.values_at(:version, :revision).compact.join(' ')}"
+      end.join(', ')
     end
 
     def project_section(project, cells, info)

@@ -47,7 +47,7 @@ module OSSBenchmark
       controls + tracers.product(variants).map { |tracer, (kase, variant)| [kase, tracer, variant] }
     end
 
-    def measurements(directory, tracer)
+    def measurements(directory, tracer, previous_manifest: nil)
       processes = Dir.glob(File.join(directory, 'results', 'process.*.json')).map { |path| JSON.load_file(path) }
       examples = processes.flat_map { |process| process.fetch('examples') }
       File.write(File.join(directory, 'examples.json'), JSON.generate(examples))
@@ -57,7 +57,7 @@ module OSSBenchmark
         executed: examples.size, unique_executed: examples.map(&:first).uniq.size,
         failures: examples.select { |_, status| status == 'failed' }.map(&:first).sort,
         allocations: processes.sum { |process| process.fetch('allocations', 0) },
-        **cache_measurements(tracer, processes)
+        **cache_measurements(tracer, processes, previous_manifest)
       )
     end
 
@@ -199,11 +199,12 @@ module OSSBenchmark
       env = { 'RUBYOPT' => "-r#{BOOT}", 'OSS_RESULTS' => File.join(directory, 'results'),
               'OSS_TRACER' => tracer, 'OSS_COVERAGE' => kase == 'coverage_control' ? COVERAGE_MODES : nil }
       argv = Host.timed(command, File.join(directory, 'time.txt'))
+      previous_manifest = File.stat(cache_manifest(tracer)) if tracer && kase != 'full'
       started = clocks
       output, status = Open3.capture2e(@workspace.env(env), *argv, chdir: @workspace.path, unsetenv_others: true)
       wall, total = clocks.zip(started).map { |now, before| now - before }
       File.write(File.join(directory, 'output.log'), output)
-      measurements(directory, tracer).merge(
+      measurements(directory, tracer, previous_manifest: previous_manifest).merge(
         project: @workspace.name, suite: @options.fetch(:suite), case: kase, tracer: tracer, variant: variant,
         command: argv, env: @workspace.project_env.merge(env.compact), exit_code: status.exitstatus,
         wall_seconds: wall, slept_seconds: total - wall, artifact_directory: directory
@@ -239,19 +240,29 @@ module OSSBenchmark
       File.exist?(time) ? Host.resources(time) : {}
     end
 
-    def cache_measurements(tracer, processes)
+    def cache_manifest(tracer)
+      File.join(@workspace.path, TRACERS.fetch(tracer).fetch(:outputs).first, 'last_run.json')
+    end
+
+    def cache_measurements(tracer, processes, previous_manifest)
       return { cache_bytes: 0, report_bytes: 0, cache_examples: nil, duplicate_examples: nil } unless tracer
 
       identities = processes.flat_map { |process| process.fetch('identities') }
       cache, report, coverage = TRACERS.fetch(tracer).fetch(:outputs).map { |dir| File.join(@workspace.path, dir) }
-      { cache_bytes: bytes(cache), report_bytes: bytes(report) + bytes(coverage), **cache_contents(cache, identities) }
+      { cache_bytes: bytes(cache), report_bytes: bytes(report) + bytes(coverage),
+        **cache_contents(cache, identities, previous_manifest) }
     end
 
-    def cache_contents(cache, identities)
+    def cache_contents(cache, identities, previous_manifest)
       manifest = File.join(cache, 'last_run.json')
-      return { cache_examples: 0, skipped_ids: [] } unless File.file?(manifest)
+
+      # Both JSON backends commit last_run.json by atomic rename, even for an unchanged run ID.
+      if previous_manifest && File.stat(manifest).ino == previous_manifest.ino
+        return { cache_examples: 0, skipped_ids: [], cache_error: 'tracer did not replace the restored manifest' }
+      end
 
       run = File.join(cache, JSON.load_file(manifest).fetch('run_id'))
+      check_selection_files(run)
       stored = JSON.load_file(File.join(run, 'all_examples.json')).keys.to_set
       skipped = JSON.load_file(File.join(run, 'skipped_examples.json')).to_set
       duplicates = JSON.load_file(File.join(run, 'duplicate_examples.json'))
@@ -261,6 +272,11 @@ module OSSBenchmark
         skipped_ids: identities.filter_map { |id, key| id if skipped.include?(key) && !duplicates.key?(key) } }
     rescue Errno::ENOENT, JSON::ParserError, KeyError => e
       { cache_examples: 0, skipped_ids: [], cache_error: e.message }
+    end
+
+    def check_selection_files(run)
+      %w[all_files dependency reverse_dependency failed_examples pending_examples interrupted_examples flaky_examples
+         wsi_snapshot env_snapshot env_dependency].each { |field| JSON.load_file(File.join(run, "#{field}.json")) }
     end
 
     def files(directory)

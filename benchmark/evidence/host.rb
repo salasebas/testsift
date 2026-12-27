@@ -1,6 +1,5 @@
 # frozen_string_literal: true
 
-require 'fiddle'
 require 'open3'
 
 module PerformanceEvidence
@@ -67,6 +66,8 @@ module PerformanceEvidence
     RUSAGE_MAXRSS_OFFSET = 32
 
     def self_rusage_max_rss_bytes
+      require 'fiddle'
+
       @getrusage ||= Fiddle::Function.new(Fiddle::Handle::DEFAULT['getrusage'],
                                           [Fiddle::TYPE_INT, Fiddle::TYPE_VOIDP], Fiddle::TYPE_INT)
       buffer = Fiddle::Pointer.malloc(RUSAGE_SIZE, Fiddle::RUBY_FREE)

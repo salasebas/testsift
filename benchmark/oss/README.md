@@ -9,7 +9,7 @@ Start with RuboCop on Linux or macOS.
 2. Run from the TestSift repository root.
 
    ```sh
-   task benchmark:oss -- --projects rubocop --suite smoke --repetitions 1
+   task benchmark:oss -- --projects rubocop --suite smoke --tracers testsift,rspec-tracer --repetitions 1
    task benchmark:oss -- --help
    ```
 
@@ -19,8 +19,10 @@ and clears tracer output before each run.
 
 Mastodon and Discourse need Docker Compose and the loopback ports in
 [services.yml](services.yml). Mastodon needs Node 22 or later and port 6379.
-Discourse needs `psql` and `redis-server` on PATH. Use `--runner rspec` for serial
-Discourse runs. The default `turbo` runner also starts a multisite process.
+Discourse needs `psql` and `redis-server` on PATH. It defaults to serial RSpec.
+Use `--runner turbo` to check parallel execution, including the multisite process.
+Both released tracers can lose worker caches [#55](https://github.com/salasebas/testsift/issues/55).
+Stop the services after use with `docker compose -f benchmark/oss/services.yml stop`.
 
 ## Read the report
 
@@ -28,16 +30,19 @@ Open `report.md` in the new output directory under `tmp/oss/`. Keep the raw
 artifacts local. `summary.json` contains the metrics, `runs.jsonl` records each
 command, and `metadata.json` includes versions, options, and lockfiles.
 
+By default, the runner measures TestSift from `HEAD` for five rounds.
 Each shuffled round includes plain RSpec on the same source as each tracer.
 `changed` applies an upstream patch and `fault` injects a defect. Use
 `--projects` with `--changes` to select patches. Setup, cache restoration,
 independent RSpec checks, and cache priming stay outside the timings.
+`coverage_control` runs RSpec with line coverage alone. `invalidated` changes
+the tracer configuration and requires a full run.
 
 | Metric | Definition |
 | --- | --- |
 | vs RSpec | Whole-command p50 divided by the matching RSpec p50. Below 1 means faster. |
 | Recording | Cold traced p50 minus plain RSpec p50 on the original suite. |
-| Selection | Median time in the tracer's RSpec selection hook, summed across workers. Excludes boot, cache loading, and test execution. |
+| Selection | Median time computing change filters and selecting RSpec examples, summed across workers. Excludes boot and test execution. |
 | Failure recall | Oracle failures reproduced by ID across rounds divided by all oracle failures. No failures gives `n/a`. |
 | Break-even | Additional unchanged runs to recover recording overhead. Divide overhead by the savings per warm run and round up. Zero means no cost to recover. `never` means no savings. |
 

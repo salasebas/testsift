@@ -19,8 +19,7 @@ projects:
     default_runner: rspec
     runners:
       rspec: {command: [bundle, exec, rspec, --seed, '{seed}'], workers: 1, extra_processes: 0}
-    # With the default `fail_on_duplicates true`, both tracers exit 1 before
-    # persisting their cache, so no run is ever warm.
+    # Persist duplicate identities for diagnostics. Lost examples still invalidate the run.
     tracer_config:
       - fail_on_duplicates false
     suites:
@@ -134,7 +133,7 @@ projects:
       - run: [bin/rake, assets:precompile:asset_processor, assets:precompile:pretty_text]
     reset:
       - [docker, exec, testsift-oss-discourse-redis-1, redis-cli, FLUSHALL]
-    default_runner: turbo
+    default_runner: rspec
     runners:
       # Without file arguments turbo_rspec groups by a runtime log it also
       # rewrites, so the run order would drift between samples. Passing

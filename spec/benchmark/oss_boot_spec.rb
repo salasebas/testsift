@@ -42,16 +42,29 @@ RSpec.describe OSSBenchmark::Boot, if: RUBY_ENGINE == 'ruby' && RUBY_PLATFORM.ma
                                                                     [anything, 'failed']))
   end
 
-  def measurements
+  def measurements(previous_manifest: nil)
     runner = instance_double(OSSBenchmark::Runner, options: {})
     workspace = instance_double(OSSBenchmark::Workspace, spec: {}, path: root)
-    OSSBenchmark::ProjectRun.new(runner, workspace, root).measurements(root, 'testsift')
+    OSSBenchmark::ProjectRun.new(runner, workspace, root).measurements(root, 'testsift',
+                                                                       previous_manifest: previous_manifest)
   end
 
   it 'matches the worker identities to the cache written by the tracer' do
     telemetry('testsift')
     expect(measurements).to include(executed: 3, cache_examples: 3, missing_cache_examples: 0,
                                     processes: [include('failures' => 1)])
+  end
+
+  it 'rejects an unchanged seed even when it holds all expected examples' do
+    telemetry('testsift')
+    restored = File.stat(File.join(root, 'testsift_cache', 'last_run.json'))
+    expect(measurements(previous_manifest: restored)).to include(cache_error: /did not replace/)
+  end
+
+  it 'includes both change analysis and RSpec filtering in selection time' do
+    worker = telemetry('testsift')
+    phases = worker.fetch('filter_seconds') + worker.fetch('rspec_filter_seconds')
+    expect(worker.fetch('selection_seconds')).to eq(phases)
   end
 
   it 'starts the requested tracer before the suite loads' do
