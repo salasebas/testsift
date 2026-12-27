@@ -64,6 +64,18 @@ RSpec.describe TestSift::RSpec::ParallelTests do
     end
   end
 
+  it 'warns only once and leaves tracing disabled on repeated starts without a group count' do
+    ENV['TEST_ENV_NUMBER'] = '2'
+    worker = TestSift.clone
+    worker.instance_variable_set(:@started, false)
+    worker.instance_variable_set(:@engine, nil)
+
+    2.times { worker.start }
+
+    expect(worker.engine).to be_nil
+    expect(logger).to have_received(:warn).with(/TEST_ENV_NUMBER.*PARALLEL_TEST_GROUPS/).once
+  end
+
   describe '.narrator?' do
     it 'is true when parallel_tests is not active (single process is its own narrator)' do
       expect(described_class.narrator?).to be(true)
