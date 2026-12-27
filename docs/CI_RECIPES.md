@@ -49,7 +49,9 @@ check out the branch and merge the default branch into it.
 | S3 | `s3://my-bucket/testsift` | A configured `aws` CLI |
 | Redis | `redis://cache:6379/0` | The `redis` gem in your bundle |
 
-Call `remote_cache_uri` in `.testsift`. Setting the variable alone has no effect.
+In `.testsift`, call `remote_cache_uri` without arguments to read
+`TESTSIFT_REMOTE_CACHE_URI`. If you only set the variable, the download
+task warns that no backend is configured and the suite runs without a restore.
 
 ```ruby
 TestSift.configure do
