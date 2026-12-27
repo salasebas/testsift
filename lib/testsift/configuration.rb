@@ -114,7 +114,7 @@ module TestSift
 
     # Internal method on the tracer pipeline.
     # @api private
-    def configure(&)
+    def configure(&config)
       # Scan the full caller chain (not just the immediate two frames):
       # MRI / JRuby place the load_*_config.rb loader at depth 2, but
       # TruffleRuby's `load` interposes an extra runtime frame, pushing
@@ -133,7 +133,8 @@ module TestSift
       raise InvalidUsageError, 'You must define configurations in a .testsift file' if invalid
 
       TestSift::Configuration.module_exec do
-        TestSift::Configuration.private_instance_methods(false).each do |method_name|
+        dsl_methods = private_instance_methods(false) - [:respond_to_missing?]
+        dsl_methods.each do |method_name|
           alias_method :"_#{method_name}", method_name
 
           # Forward `**kwargs` too so DSL methods can accept Ruby 3+
@@ -147,7 +148,10 @@ module TestSift
         end
       end
 
-      Docile.dsl_eval(self, &)
+      Docile.dsl_eval(self, &config)
+    rescue NoMethodError => e
+      DslTypoSuggester.raise_for_typo(e.name) if DslTypoSuggester.fallback_call?(e, config)
+      raise
     end
 
     private
@@ -1319,14 +1323,8 @@ module TestSift
     # respond_to? probes / non-DSL undefined-method usage retains
     # standard Ruby semantics.
     def method_missing(name, *args, **kwargs, &)
-      return super if name.to_s.end_with?('=')
-
-      candidates = TestSift::Configuration::DslTypoSuggester.candidates
-      suggestion = candidates.empty? ? nil : TestSift::Configuration::DslTypoSuggester.nearest(name.to_s, candidates)
-      return super if suggestion.nil?
-
-      raise InvalidUsageError,
-            "unknown .testsift DSL method #{name.inspect}; did you mean #{suggestion.inspect}?"
+      DslTypoSuggester.raise_for_typo(name)
+      super
     end
 
     # Internal method on the tracer pipeline.
@@ -1342,6 +1340,22 @@ module TestSift
     # twice during `load_default_config` + `load_local_config` and would
     # double-alias any helper instance methods we kept here).
     module DslTypoSuggester
+      def self.fallback_call?(error, config)
+        error.name && error.receiver.equal?(config.binding.receiver)
+      rescue ArgumentError
+        false
+      end
+
+      def self.raise_for_typo(name)
+        return if name.to_s.end_with?('=')
+
+        suggestion = nearest(name.to_s, candidates)
+        return unless suggestion
+
+        raise InvalidUsageError,
+              "unknown .testsift DSL method #{name.inspect}; did you mean #{suggestion.inspect}?"
+      end
+
       # Internal helper for the tracer pipeline.
       # @api private
       def self.candidates

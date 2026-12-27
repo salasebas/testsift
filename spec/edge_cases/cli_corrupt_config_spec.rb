@@ -54,6 +54,27 @@ RSpec.describe 'testsift binary with a corrupt project config' do
     expect(err).not_to include('at_exit_behavior')
   end
 
+  it 'suggests the correct DSL method for a typo in .testsift' do
+    _out, err, status = run_cli("TestSift.configure { track_filez 'x' }", 'doctor')
+
+    expect(status.exitstatus).to eq(1)
+    expect(err).to include('InvalidUsageError:', ':track_filez', 'did you mean "track_files"?')
+  end
+
+  it 'reports NoMethodError for an unknown DSL method with no close match' do
+    _out, err, status = run_cli("TestSift.configure { zzzbogus 'x' }", 'doctor')
+
+    expect(status.exitstatus).to eq(1)
+    expect(err).to include('NoMethodError:', 'zzzbogus')
+  end
+
+  it 'preserves a missing method on another object even when it resembles a DSL method' do
+    _out, err, status = run_cli("TestSift.configure { Object.new.track_filez 'x' }", 'doctor')
+
+    expect(status.exitstatus).to eq(1)
+    expect(err).to include('NoMethodError:', 'track_filez')
+  end
+
   it 'still answers --version without booting the config' do
     out, err, status = run_cli("raise 'boom at config load'\n", '--version')
     expect(status.exitstatus).to eq(0)
