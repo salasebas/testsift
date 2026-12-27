@@ -61,6 +61,12 @@ RSpec.describe OSSBenchmark::Boot, if: RUBY_ENGINE == 'ruby' && RUBY_PLATFORM.ma
     expect(measurements).to include(cache_examples: 3, cache_error: /dependency.json/)
   end
 
+  it 'rejects dependencies without file metadata' do
+    telemetry('testsift')
+    File.write(Dir[File.join(root, 'testsift_cache', '*', 'all_files.json')].fetch(0), '{}')
+    expect(measurements).to include(cache_examples: 3, cache_error: /all_files.json/)
+  end
+
   it 'rejects an unchanged seed even when it holds all expected examples' do
     telemetry('testsift')
     restored = File.stat(File.join(root, 'testsift_cache', 'last_run.json'))

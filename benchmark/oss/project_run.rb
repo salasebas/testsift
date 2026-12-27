@@ -198,20 +198,19 @@ module OSSBenchmark
 
     def invoke(kase, tracer, variant, directory)
       @workspace.verify_worker_ports
-      home = File.join(directory, 'home')
-      FileUtils.mkdir_p(home)
-      env = { 'HOME' => home, 'RUBYOPT' => "-r#{BOOT}", 'OSS_RESULTS' => File.join(directory, 'results'),
+      env = { 'RUBYOPT' => "-r#{BOOT}", 'OSS_RESULTS' => File.join(directory, 'results'),
               'OSS_TRACER' => tracer, 'OSS_COVERAGE' => kase == 'coverage_control' ? COVERAGE_MODES : nil }
+      sample_env = @workspace.sample_env(directory, env)
       argv = Host.timed(command, File.join(directory, 'time.txt'))
       previous_manifest = File.stat(cache_manifest(tracer)) if tracer && kase != 'full'
       started = clocks
-      output, status = Open3.capture2e(@workspace.env(env), *argv, chdir: @workspace.path, unsetenv_others: true)
+      output, status = Open3.capture2e(sample_env, *argv, chdir: @workspace.path, unsetenv_others: true)
       wall, total = clocks.zip(started).map { |now, before| now - before }
       File.write(File.join(directory, 'output.log'), output)
       measurements(directory, tracer, previous_manifest: previous_manifest).merge(
         project: @workspace.name, suite: @options.fetch(:suite), case: kase, tracer: tracer, variant: variant,
-        command: argv, env: @workspace.project_env.merge(env.compact), exit_code: status.exitstatus,
-        wall_seconds: wall, slept_seconds: total - wall, artifact_directory: directory
+        command: argv, env: @workspace.project_env.merge(env.compact, sample_env.slice('HOME')),
+        exit_code: status.exitstatus, wall_seconds: wall, slept_seconds: total - wall, artifact_directory: directory
       )
     end
 
@@ -280,12 +279,26 @@ module OSSBenchmark
     end
 
     def check_selection_files(run, tracked)
-      %w[all_files reverse_dependency failed_examples pending_examples interrupted_examples flaky_examples
+      %w[reverse_dependency failed_examples pending_examples interrupted_examples flaky_examples
          wsi_snapshot env_snapshot env_dependency].each { |field| JSON.load_file(File.join(run, "#{field}.json")) }
       dependencies = JSON.load_file(File.join(run, 'dependency.json'))
-      return if dependencies.is_a?(Hash) && tracked.all? { |id| dependencies[id].is_a?(Array) }
+      unless dependencies.is_a?(Hash) && tracked.all? { |id| dependencies[id].is_a?(Array) }
+        return 'dependency.json lacks dependencies for current examples'
+      end
 
-      'dependency.json lacks dependencies for current examples'
+      paths = tracked.each_with_object(Set.new) { |id, set| set.merge(dependencies.fetch(id)) }
+      check_file_metadata(run, paths)
+    end
+
+    def check_file_metadata(run, paths)
+      files = JSON.load_file(File.join(run, 'all_files.json'))
+      return if files.is_a?(Hash) && paths.all? { |path| recorded_file?(files[path], path) }
+
+      'all_files.json lacks metadata for current dependencies'
+    end
+
+    def recorded_file?(file, path)
+      file.is_a?(Hash) && file['file_name'] == path && file['digest'].is_a?(String) && !file['digest'].empty?
     end
 
     def files(directory)

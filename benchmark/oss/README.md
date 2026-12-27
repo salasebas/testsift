@@ -10,12 +10,15 @@ Start with RuboCop on Linux or macOS.
 
    ```sh
    task benchmark:oss -- --projects rubocop --suite smoke --tracers testsift,rspec-tracer --repetitions 1
+   task benchmark:oss -- --projects rubocop,mastodon,discourse --output tmp/oss/corpus
    task benchmark:oss -- --help
    ```
 
 Use a dedicated `--workdir` outside this repository with no hidden directories.
 The default is `/var/tmp/testsift-oss`. The runner reuses clones and bundles
 and clears tracer output before each run.
+To replay a run, repeat its command with the same TestSift revision or release,
+a new output directory and `--lockfiles tmp/oss/corpus/metadata.json`.
 
 Mastodon and Discourse need local Docker Compose and the loopback ports in
 [services.yml](services.yml). Mastodon needs Node 22 or later and port 6379.
@@ -43,7 +46,7 @@ the tracer configuration and requires a full run.
 | --- | --- |
 | vs RSpec | Whole-command p50 divided by the matching RSpec p50. Below 1 means faster. |
 | Recording | Cold traced p50 minus plain RSpec p50 on the original suite. |
-| Selection | Median time computing change filters and selecting RSpec examples, summed across workers. Excludes boot, cache loading and test execution. |
+| Selection | Median time computing filters and selecting examples, summed across workers. Includes lazy cache reads during selection. Excludes boot, initial cache loading and test execution. |
 | Failure recall | Oracle failures reproduced by ID across rounds divided by all oracle failures. No failures gives `n/a`. |
 | Break-even | Additional unchanged runs to recover recording overhead. Divide overhead by the savings per warm run and round up. Zero means no cost to recover. `never` means no savings. |
 

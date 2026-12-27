@@ -17,8 +17,8 @@ module OSSBenchmark
                 '~/.rbenv/versions/%s', '~/.asdf/installs/ruby/%s', '~/.local/share/mise/installs/ruby/%s'].freeze
   HOST_ENV = %w[HOME PATH USER LOGNAME TMPDIR LANG LC_ALL LC_CTYPE TERM SHELL
                 SSL_CERT_FILE SSL_CERT_DIR PKG_CONFIG_PATH SDKROOT DEVELOPER_DIR
-                XDG_CACHE_HOME COREPACK_HOME PNPM_HOME HTTP_PROXY HTTPS_PROXY NO_PROXY
-                http_proxy https_proxy no_proxy].freeze
+                XDG_CACHE_HOME COREPACK_HOME PNPM_HOME].freeze
+  PROXY_ENV = %w[HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy].freeze
 
   class SetupError < StandardError; end
 
@@ -41,7 +41,13 @@ module OSSBenchmark
     def env(extra = {})
       base = ENV.slice(*HOST_ENV)
       base.merge('PATH' => "#{@ruby_bin}:#{ENV.fetch('PATH')}", 'BUNDLE_GEMFILE' => gemfile,
-                 'BUNDLE_PATH' => @bundle_path).merge(project_env).merge(extra).compact
+                 'BUNDLE_PATH' => @bundle_path, 'BUNDLE_USER_CONFIG' => File::NULL).merge(project_env).merge(extra).compact
+    end
+
+    def sample_env(directory, extra)
+      home = File.join(directory, 'home')
+      FileUtils.mkdir_p(home)
+      env(extra.merge('HOME' => home))
     end
 
     def project_env
@@ -53,6 +59,7 @@ module OSSBenchmark
     end
 
     def run(*args, env: {}, chdir: @path)
+      env = ENV.slice(*PROXY_ENV).merge(env)
       env = ENV.slice('DOCKER_HOST', 'DOCKER_CONTEXT', 'DOCKER_CONFIG').merge(env) if args.first == 'docker'
       output, status = Open3.capture2e(self.env(env), *args, chdir: chdir, unsetenv_others: true)
       File.open(@log, 'a') { |file| file.puts("$ #{args.join(' ')}\n#{output}") }
@@ -93,7 +100,12 @@ module OSSBenchmark
       return unless base
 
       1.upto(@workers) do |worker|
-        TCPServer.new('127.0.0.1', base + worker).close
+        %w[127.0.0.1 0.0.0.0].each do |host|
+          Socket.open(:INET, :STREAM) do |socket|
+            socket.setsockopt(:SOCKET, :REUSEADDR, 1)
+            socket.bind(Socket.sockaddr_in(base + worker, host))
+          end
+        end
       rescue SystemCallError => e
         raise SetupError, "#{name}: Redis worker port #{base + worker} unavailable: #{e.message}"
       end

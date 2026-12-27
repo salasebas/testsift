@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
+require 'tmpdir'
 require_relative '../../benchmark/oss/run'
 
 RSpec.describe OSSBenchmark do
@@ -40,7 +41,11 @@ RSpec.describe OSSBenchmark do
   end
 
   describe OSSBenchmark::Workspace, if: RUBY_ENGINE == 'ruby' do
-    let(:overrides) { %w[DATABASE_URL PRIMARY_DATABASE_URL REDIS_URL PGHOST PGPORT RAILS_DB] }
+    let(:overrides) do
+      %w[DATABASE_URL PRIMARY_DATABASE_URL REDIS_URL PGHOST PGPORT RAILS_DB http_proxy XDG_CONFIG_HOME]
+    end
+    let(:spec) { { 'name' => 'app', 'ruby' => RUBY_VERSION, 'env' => { 'PGHOST' => '127.0.0.1' } } }
+    let(:workspace) { described_class.new(spec, runner: { 'workers' => 1 }, workdir: 'tmp', gem_source: '', log: nil) }
 
     around do |example|
       previous = ENV.to_h
@@ -51,9 +56,15 @@ RSpec.describe OSSBenchmark do
     end
 
     it 'uses only the corpus database settings for setup and test commands' do
-      spec = { 'name' => 'app', 'ruby' => RUBY_VERSION, 'env' => { 'PGHOST' => '127.0.0.1' } }
-      workspace = described_class.new(spec, runner: { 'workers' => 1 }, workdir: 'tmp', gem_source: '', log: nil)
       expect(workspace.env.slice(*overrides)).to eq('PGHOST' => '127.0.0.1')
+    end
+
+    it 'isolates personal RSpec options and proxy settings during measurements' do
+      Dir.mktmpdir do |dir|
+        sample = workspace.sample_env(dir, {})
+        actual = sample.values_at('HOME', 'XDG_CONFIG_HOME', 'http_proxy', 'BUNDLE_USER_CONFIG')
+        expect(actual).to eq([File.join(dir, 'home'), nil, nil, File::NULL])
+      end
     end
 
     def parallel_workspace(port)
@@ -62,11 +73,13 @@ RSpec.describe OSSBenchmark do
       described_class.new(spec, runner: runner, workdir: 'tmp', gem_source: '', log: nil)
     end
 
-    it 'refuses an occupied Redis port before preparing any worker', :aggregate_failures do
-      TCPServer.open('127.0.0.1', 0) do |server|
-        port = server.addr[1]
-        expect { parallel_workspace(port).prepare(lockfile_replay: nil) }.to raise_error(/port #{port}/)
-        expect(server.accept_nonblock(exception: false)).to eq(:wait_readable)
+    %w[127.0.0.1 0.0.0.0].each do |host|
+      it "refuses a worker port already in use on #{host}", :aggregate_failures do
+        TCPServer.open(host, 0) do |server|
+          port = server.addr[1]
+          expect { parallel_workspace(port).prepare(lockfile_replay: nil) }.to raise_error(/port #{port}/)
+          expect(server.accept_nonblock(exception: false)).to eq(:wait_readable)
+        end
       end
     end
   end
