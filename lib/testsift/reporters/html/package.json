@@ -24,6 +24,11 @@
     "eslint-plugin-react-hooks": "7.1.1",
     "globals": "17.5.0",
     "prettier": "3.8.3",
-    "vite": "8.3.5"
+    "vite": "8.4.6"
+  },
+  "overrides": {
+    "vite-prerender-plugin": {
+      "node-html-parser": "9.0.23"
+    }
   }
 }

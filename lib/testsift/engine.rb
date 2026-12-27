@@ -499,12 +499,7 @@ module TestSift
       end
     end
 
-    # Delegate to the legacy ::Coverage bootstrap if SimpleCov isn't
-    # already running. Matches TestSift.setup_coverage behavior so
-    # the two entry points agree on when to call ::Coverage.start
-    # AND on which Ruby Coverage modes are enabled.
     def ensure_coverage_started
-      return if defined?(SimpleCov) && SimpleCov.running
       return if ::Coverage.respond_to?(:running?) && ::Coverage.running?
 
       ::Coverage.start(**configuration_coverage_modes)

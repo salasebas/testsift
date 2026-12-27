@@ -29,7 +29,7 @@ RSpec.describe TestSift, '.warn_on_simplecov_load_order_mistake' do
   context 'when SimpleCov is loaded but has not been started' do
     before do
       simplecov_stub = Module.new
-      simplecov_stub.singleton_class.define_method(:running) { false }
+      simplecov_stub.singleton_class.define_method(:pid) { nil }
       stub_const('SimpleCov', simplecov_stub)
     end
 
@@ -45,7 +45,8 @@ RSpec.describe TestSift, '.warn_on_simplecov_load_order_mistake' do
   context 'when SimpleCov is loaded and running' do
     before do
       simplecov_stub = Module.new
-      simplecov_stub.singleton_class.define_method(:running) { true }
+      simplecov_stub.singleton_class.define_method(:pid) { Process.pid }
+      allow(Coverage).to receive(:running?).and_return(true)
       stub_const('SimpleCov', simplecov_stub)
     end
 
@@ -55,7 +56,7 @@ RSpec.describe TestSift, '.warn_on_simplecov_load_order_mistake' do
     end
   end
 
-  context 'when SimpleCov is loaded but does not expose the running predicate' do
+  context 'when SimpleCov does not expose a process ID' do
     before do
       stub_const('SimpleCov', Module.new)
     end

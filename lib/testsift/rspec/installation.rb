@@ -4,6 +4,7 @@ require 'rspec/core'
 
 require_relative 'reporter_hook'
 require_relative 'runner_hook'
+require_relative '../tracker/coverage_adapter'
 
 module TestSift
   # Internal RSpec — see {TestSift} for the user-facing surface.
@@ -69,7 +70,7 @@ module TestSift
       def self.warn_if_coverage_already_accumulated
         return unless defined?(::Coverage)
         return unless ::Coverage.respond_to?(:running?) && ::Coverage.running?
-        return if defined?(::SimpleCov) && ::SimpleCov.running
+        return if Tracker::CoverageAdapter.simplecov_running?
 
         accumulated = _count_accumulated_files
         return if accumulated < 10
