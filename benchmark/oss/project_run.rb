@@ -21,17 +21,44 @@ module OSSBenchmark
       @oracles = {}
       @seeds = {}
       @patches = {}
-      @state = { oracles: @oracles, seeds: {}, failures: [] }
+      @state = { oracles: @oracles, seeds: {} }
     end
 
     def execute(&record)
       @record = record
       preflight
       oracles
-      @tracers = tracer_cases.empty? ? [] : @options.fetch(:tracers).select { |tracer| primed?(tracer) }
-      rounds
+      tracers = tracer_cases.empty? ? [] : @options.fetch(:tracers).select { |tracer| primed?(tracer) }
+      rounds(cells(tracers))
     ensure
       @workspace.reset
+    end
+
+    def cells(tracers)
+      variants = tracer_cases.flat_map do |kase|
+        case kase
+        when 'changed' then changes.map { |change| [kase, change.fetch('name')] }
+        when 'fault' then [[kase, 'fault']]
+        else [[kase, nil]]
+        end
+      end
+      controls = (@options.fetch(:cases) & CONTROL_CASES).map { |kase| [kase, nil, nil] }
+      controls |= variants.map { |_, variant| ['plain', nil, variant] }
+      controls + tracers.product(variants).map { |tracer, (kase, variant)| [kase, tracer, variant] }
+    end
+
+    def measurements(directory, tracer)
+      processes = Dir.glob(File.join(directory, 'results', 'process.*.json')).map { |path| JSON.load_file(path) }
+      examples = processes.flat_map { |process| process.fetch('examples') }
+      File.write(File.join(directory, 'examples.json'), JSON.generate(examples))
+      resources(directory).merge(
+        processes: processes.map { |process| worker_summary(process) },
+        selection_seconds: selection_time(processes),
+        executed: examples.size, unique_executed: examples.map(&:first).uniq.size,
+        failures: examples.select { |_, status| status == 'failed' }.map(&:first).sort,
+        allocations: processes.sum { |process| process.fetch('allocations', 0) },
+        **cache_measurements(tracer, processes)
+      )
     end
 
     private
@@ -73,6 +100,8 @@ module OSSBenchmark
       row = sample('plain', nil, variant, round: 'oracle')
       raise EvidenceError, "#{variant} oracle is incomplete: #{row.fetch(:errors).join('; ')}" unless row[:valid]
 
+      raise EvidenceError, "#{variant} oracle discovered no examples" if row.fetch(:executed).zero?
+
       row
     end
 
@@ -82,11 +111,7 @@ module OSSBenchmark
 
     def primed?(tracer)
       row = sample('full', tracer, nil, round: 'prime')
-      unless row[:valid]
-        @state[:failures] << { project: @workspace.name, tracer: tracer,
-                               error: "prime run is invalid: #{row.fetch(:errors).join('; ')}" }
-        return false
-      end
+      return false unless row[:valid]
 
       seed = File.join(@directory, 'seeds', tracer)
       FileUtils.mkdir_p(seed)
@@ -99,18 +124,7 @@ module OSSBenchmark
       true
     end
 
-    def cells
-      controls = (@options.fetch(:cases) & CONTROL_CASES).map { |kase| [kase, nil, nil] }
-      controls + @tracers.product(tracer_cases).flat_map do |tracer, kase|
-        case kase
-        when 'changed' then changes.map { |change| ['changed', tracer, change.fetch('name')] }
-        when 'fault' then [['fault', tracer, 'fault']]
-        else [[kase, tracer, nil]]
-        end
-      end
-    end
-
-    def rounds
+    def rounds(cells)
       random = Random.new(@options.fetch(:seed))
       order = 0
       @options.fetch(:repetitions).times do |round|
@@ -129,8 +143,9 @@ module OSSBenchmark
       FileUtils.mkdir_p(File.join(directory, 'results'))
       row = invoke(kase, tracer, variant, directory)
       row.merge!(round: round, order: order, external_seed_restore_seconds: restore_seconds)
-      Validation.new(row, oracle_for(kase, variant), processes: @runner.expected_processes(@spec),
-                                                     tracer_version: tracer_version(tracer)).apply
+      Validation.new(row, @oracles[variant || 'base'], processes: @runner.expected_processes(@spec),
+                                                       tracer_version: tracer_version(tracer)).apply
+      row.delete(:skipped_ids)
       @record.call(row)
       announce(row)
       row
@@ -141,12 +156,6 @@ module OSSBenchmark
       warn format('%<project>s %<round>s %<case>s %<tracer>s %<variant>s: %<wall>.1fs %<executed>d examples%<state>s',
                   project: @workspace.name, round: row[:round], case: row[:case], tracer: row[:tracer] || '-',
                   variant: row[:variant] || '-', wall: row[:wall_seconds], executed: row[:executed], state: state)
-    end
-
-    def oracle_for(kase, variant)
-      return nil if kase == 'plain' && @oracles.empty?
-
-      @oracles.fetch(variant || 'base', nil)
     end
 
     def tracer_version(tracer)
@@ -215,17 +224,14 @@ module OSSBenchmark
         @spec.fetch('suites').fetch(@options.fetch(:suite))
     end
 
-    def measurements(directory, tracer)
-      processes = Dir.glob(File.join(directory, 'results', 'process.*.json')).map { |path| JSON.load_file(path) }
-      examples = processes.flat_map { |process| process.fetch('examples', []) }
-      File.write(File.join(directory, 'examples.json'), JSON.generate(examples))
-      resources(directory).merge(
-        processes: processes.map { |process| process.except('examples') },
-        executed: examples.size, unique_executed: examples.map(&:first).uniq.size,
-        failures: examples.select { |_, status| status == 'failed' }.map(&:first).sort,
-        allocations: processes.sum { |process| process.fetch('allocations', 0) },
-        **cache_measurements(tracer)
-      )
+    def worker_summary(process)
+      failures = process.fetch('examples').count { |_, status| status == 'failed' }
+      process.except('examples', 'identities').merge('failures' => failures)
+    end
+
+    def selection_time(processes)
+      times = processes.map { |process| process['selection_seconds'] }
+      times.sum if times.any? && times.all?
     end
 
     def resources(directory)
@@ -233,21 +239,28 @@ module OSSBenchmark
       File.exist?(time) ? Host.resources(time) : {}
     end
 
-    def cache_measurements(tracer)
+    def cache_measurements(tracer, processes)
       return { cache_bytes: 0, report_bytes: 0, cache_examples: nil, duplicate_examples: nil } unless tracer
 
+      identities = processes.flat_map { |process| process.fetch('identities') }
       cache, report, coverage = TRACERS.fetch(tracer).fetch(:outputs).map { |dir| File.join(@workspace.path, dir) }
-      { cache_bytes: bytes(cache), report_bytes: bytes(report) + bytes(coverage), **cache_contents(cache) }
+      { cache_bytes: bytes(cache), report_bytes: bytes(report) + bytes(coverage), **cache_contents(cache, identities) }
     end
 
-    def cache_contents(cache)
+    def cache_contents(cache, identities)
       manifest = File.join(cache, 'last_run.json')
-      return { cache_examples: 0, duplicate_examples: nil } unless File.file?(manifest)
+      return { cache_examples: 0, skipped_ids: [] } unless File.file?(manifest)
 
       run = File.join(cache, JSON.load_file(manifest).fetch('run_id'))
-      duplicates = File.join(run, 'duplicate_examples.json')
-      { cache_examples: JSON.load_file(File.join(run, 'all_examples.json')).size,
-        duplicate_examples: File.file?(duplicates) ? JSON.load_file(duplicates).values.sum(&:size) : 0 }
+      stored = JSON.load_file(File.join(run, 'all_examples.json')).keys.to_set
+      skipped = JSON.load_file(File.join(run, 'skipped_examples.json')).to_set
+      duplicates = JSON.load_file(File.join(run, 'duplicate_examples.json'))
+      tracked = identities.to_set(&:last)
+      { cache_examples: stored.size, missing_cache_examples: (tracked - stored).size,
+        duplicate_examples: duplicates.values.sum(&:size),
+        skipped_ids: identities.filter_map { |id, key| id if skipped.include?(key) && !duplicates.key?(key) } }
+    rescue Errno::ENOENT, JSON::ParserError, KeyError => e
+      { cache_examples: 0, skipped_ids: [], cache_error: e.message }
     end
 
     def files(directory)

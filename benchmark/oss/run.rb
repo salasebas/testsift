@@ -113,6 +113,8 @@ module OSSBenchmark
     def docker_version
       output, status = Open3.capture2e('docker', 'version', '--format', '{{.Server.Version}}')
       status.success? ? output.strip : 'unavailable'
+    rescue Errno::ENOENT
+      'unavailable'
     end
 
     def run_project(name, metadata)
@@ -206,12 +208,24 @@ module OSSBenchmark
   def self.validate(options)
     projects = YAML.safe_load_file(MANIFEST).fetch('projects')
     options[:projects] ||= projects.keys
+    raise ArgumentError, 'workers must be positive' if options[:workers] && !options[:workers].positive?
+
+    validate_lists(options)
     validate_names(options, projects)
     raise ArgumentError, 'repetitions must be positive' unless options[:repetitions].positive?
     raise ArgumentError, 'pass --revision or --testsift-version, not both' if options[:testsift_version] &&
       options[:revision]
 
     options[:projects].each { |name| validate_project(name, projects.fetch(name), options) }
+  end
+
+  def self.validate_lists(options)
+    %i[projects cases tracers changes].each do |key|
+      next unless options.key?(key)
+
+      list = options.fetch(key)
+      raise ArgumentError, "--#{key} needs a nonempty list of unique names" if list.empty? || list.uniq != list
+    end
   end
 
   def self.validate_names(options, projects)

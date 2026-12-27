@@ -1,28 +1,3 @@
-# Pinned OSS corpus for `task benchmark:oss`. See README.md in this directory.
-#
-# Every project field is read by run.rb:
-#   repository, tag, commit  clone source; the tag must resolve to the commit
-#   license                  upstream license, recorded in metadata
-#   ruby                     exact interpreter version the runner must find
-#   lockfile                 optional corpus lockfile for projects that commit none
-#   env                      environment for every project command; the value
-#                            {workers} is substituted
-#   requires                 executables that must be on PATH before setup
-#   services                 docker compose services from services.yml
-#   setup                    commands run once per campaign after `bundle install`;
-#                            `creates` skips a step when that path already exists
-#   reset                    commands run before every sample, outside the timer
-#   runners                  named test entry points, each with a command
-#                            ({seed} and {workers} are substituted), workers,
-#                            and extra_processes; the command must start
-#                            workers + extra_processes RSpec processes
-#   default_runner           runner used unless --runner names another
-#   tracer_config            DSL lines written to .testsift and .rspec-tracer
-#   suites                   spec paths appended to the command; [] runs the
-#                            project's default discovery
-#   changes                  real upstream commits replayed as `git diff C^ C`
-#   fault                    one-line source defect; the plain oracle must fail
-#   versions                 extra tool version probes recorded in metadata
 version: 1
 projects:
   rubocop:
@@ -44,14 +19,12 @@ projects:
     default_runner: rspec
     runners:
       rspec: {command: [bundle, exec, rspec, --seed, '{seed}'], workers: 1, extra_processes: 0}
-    # RuboCop has 5,179 examples whose description and location collide.
     # With the default `fail_on_duplicates true`, both tracers exit 1 before
     # persisting their cache, so no run is ever warm.
     tracer_config:
       - fail_on_duplicates false
     suites:
       full: []
-      # Unrelated Naming and CLI specs plus the specs each change and the fault touch.
       subset: [spec/rubocop/cop/naming, spec/rubocop/cli, spec/rubocop/cop/style/for_spec.rb,
                spec/rubocop/cop/style/dig_chain_spec.rb, spec/rubocop/cop/style/redundant_initialize_spec.rb,
                spec/rubocop/cop/message_annotator_spec.rb]
@@ -152,7 +125,6 @@ projects:
     # TEST_ENV_NUMBER set, config/boot.rb spawns a local redis-server per worker.
     requires: [git, docker, node, pnpm, psql, redis-server, magick, oxipng, pngquant, jpegoptim, gifsicle, optipng]
     services: [discourse-postgres, discourse-redis]
-    # Mirrors the core backend job of .github/workflows/tests.yml.
     setup:
       - run: [pnpm, install, --frozen-lockfile]
       - run: [bin/rake, db:create]
@@ -166,7 +138,7 @@ projects:
     runners:
       # Without file arguments turbo_rspec groups by a runtime log it also
       # rewrites, so the run order would drift between samples. Passing
-      # `spec` with the system-test exclusion keeps the same file set.
+      # the full suite path `spec` with the system-test exclusion keeps the same file set.
       # turbo starts one worker per group plus a multisite process.
       turbo:
         command: [bin/turbo_rspec, '--seed={seed}', '--exclude-pattern=spec/system/*']

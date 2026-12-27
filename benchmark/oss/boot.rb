@@ -3,14 +3,6 @@
 require 'English'
 require 'json'
 
-# Preloaded through RUBYOPT into every Ruby process an OSS project's runner
-# starts, in every benchmark case, so plain and traced runs pay the same
-# preload. It acts only in processes that execute RSpec examples: `rspec`
-# itself, or `bundle exec rspec`, which Bundler loads into its own process.
-#
-# In those processes it starts the requested tracer or the Coverage control
-# before the project loads, records which examples ran through an RSpec
-# reporter listener, and writes one telemetry file when the process exits.
 module OSSBenchmark
   module Boot
     START = Process.clock_gettime(Process::CLOCK_MONOTONIC)
@@ -21,9 +13,22 @@ module OSSBenchmark
       'rspec-tracer' => { gem: 'rspec-tracer', require: 'rspec_tracer', constant: 'RSpecTracer' }
     }.freeze
 
-    # Collects executed examples. Examples a tracer filters out never reach
-    # the reporter, so this list is what actually ran.
-    class Listener
+    # Both tracers prepend run_specs and pass the selected groups to RSpec via super.
+    module BeforeSelection
+      def run_specs(groups)
+        Boot.begin_selection(RSpec.world.all_examples)
+        super
+      end
+    end
+
+    module AfterSelection
+      def run_specs(groups)
+        Boot.end_selection
+        super.tap { Boot.completed }
+      end
+    end
+
+    class ExecutedExamples
       attr_reader :examples
 
       def initialize
@@ -46,15 +51,18 @@ module OSSBenchmark
     end
 
     def start
-      @listener = Listener.new
+      @listener = ExecutedExamples.new
       @telemetry = { pid: Process.pid, test_env_number: ENV.fetch('TEST_ENV_NUMBER', nil), argv: ARGV.dup,
                      program: $PROGRAM_NAME, tracer: ENV.fetch('OSS_TRACER', nil),
                      coverage: ENV.fetch('OSS_COVERAGE', nil) }
+      # Ruby runs exit hooks in reverse order. Record after the tracer persists its cache.
       at_exit { finish }
       require 'bundler/setup'
       start_coverage if @telemetry[:coverage]
-      start_tracer if @telemetry[:tracer]
       require 'rspec/core'
+      RSpec::Core::Runner.prepend(AfterSelection)
+      start_tracer if @telemetry[:tracer]
+      RSpec::Core::Runner.prepend(BeforeSelection)
       listener = @listener
       RSpec.configure do |config|
         config.before(:suite) { config.reporter.register_listener(listener, :example_finished) }
@@ -76,14 +84,38 @@ module OSSBenchmark
       @telemetry[:tracer_started] = true
     end
 
-    # Registered before the tracer's own at_exit hooks, so it runs after them
-    # and its counters include cache persistence and report generation.
-    # Processes the suite forks inherit this hook; only the original writes.
+    def begin_selection(examples)
+      @examples = examples
+      @started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    end
+
+    def end_selection
+      elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - @started
+      @telemetry[:selection_seconds] = elapsed if @telemetry[:tracer]
+    end
+
+    def completed
+      @telemetry[:finished] = true
+      @telemetry[:non_example_failure] = RSpec.world.non_example_failure
+    end
+
+    def identities
+      key = @telemetry[:tracer] == 'testsift' ? :testsift_example_id : :rspec_tracer_example_id
+      @examples.to_a.filter_map { |example| [example.id, example.metadata[key]] if example.metadata[key] }
+    end
+
+    def exit_status
+      case $ERROR_INFO
+      when nil then 0
+      when SystemExit then $ERROR_INFO.status
+      end
+    end
+
     def finish
       return unless Process.pid == PID
 
-      status = $ERROR_INFO.is_a?(SystemExit) ? $ERROR_INFO.status : nil
-      @telemetry.merge!(finished: true, exit_status: status, examples: @listener.examples,
+      @telemetry.merge!(exit_status: exit_status, examples: @listener.examples,
+                        identities: identities,
                         allocations: GC.stat(:total_allocated_objects) - ALLOCATIONS,
                         elapsed_inside: Process.clock_gettime(Process::CLOCK_MONOTONIC) - START)
       File.write(File.join(ENV.fetch('OSS_RESULTS'), "process.#{Process.pid}.json"), JSON.generate(@telemetry))

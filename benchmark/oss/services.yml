@@ -1,9 +1,4 @@
-# Database services for the OSS corpus, started by benchmark/oss/run.rb with
-# `docker compose -p testsift-oss up -d --wait <services>`. Images follow
-# each project's upstream CI: Mastodon's test-ruby.yml services, and the
-# PostgreSQL major and test settings of Discourse's discourse_test image
-# (script/start_test_db.rb), with pgvector because db/structure.sql creates
-# the `vector` extension. Ports bind to loopback only.
+# Discourse loads the vector extension from db/structure.sql.
 name: testsift-oss
 services:
   mastodon-postgres:

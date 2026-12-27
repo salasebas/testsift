@@ -5,9 +5,6 @@ require 'json'
 require_relative 'validation'
 
 module OSSBenchmark
-  # Summaries use only measured rounds; preflight, oracle, and prime rows stay
-  # in runs.jsonl. Percentiles use the nearest rank, ceil(n * p), over valid
-  # samples, matching benchmark/evidence.
   module Report
     CELL_KEYS = %i[project suite case tracer variant].freeze
 
@@ -22,10 +19,9 @@ module OSSBenchmark
 
     def summarize(rows, projects, failures)
       measured = rows.select { |row| row[:round].is_a?(Integer) }
-      failures += projects.values.flat_map { |state| state.fetch(:failures) }
       problems = (failures + rows.select { |row| problem?(row) }.map { |row| problem(row) }).uniq
       { valid: problems.empty?, problems: problems,
-        cells: measured.group_by { |row| row.values_at(*CELL_KEYS) }.map { |key, samples| cell(key, samples) },
+        cells: measured_cells(measured),
         comparisons: compare(measured), oracles: oracle_summary(projects),
         seeds: projects.transform_values { |state| state.fetch(:seeds) } }
     end
@@ -41,11 +37,18 @@ module OSSBenchmark
     end
 
     def problem(row)
-      row.slice(:project, :case, :tracer, :variant, :round, :errors, :missed_failures, :status_mismatches)
+      row.slice(:project, :case, :tracer, :variant, :round, :executed, :total, :skipped, :lost, :errors,
+                :missed_failures, :status_mismatches)
+    end
+
+    def measured_cells(measured)
+      cells = measured.group_by { |row| row.values_at(*CELL_KEYS) }.map { |key, samples| cell(key, samples) }
+      cells.group_by { _1.values_at(:project, :suite) }.each_value { |group| compare_times(group) }
+      cells
     end
 
     def cell(key, samples)
-      valid = samples.select { |row| row[:valid] }
+      valid = samples.reject { |row| problem?(row) }
       CELL_KEYS.zip(key).to_h.merge(
         samples: samples.size, valid_samples: valid.size,
         p50_seconds: percentile(valid.map { _1[:wall_seconds] }, 0.5),
@@ -54,24 +57,61 @@ module OSSBenchmark
         p50_allocations: percentile(valid.map { _1[:allocations] }, 0.5),
         p50_cache_bytes: percentile(valid.map { _1[:cache_bytes] }, 0.5),
         p50_report_bytes: percentile(valid.map { _1[:report_bytes] }, 0.5),
-        **selection(valid), **correctness(samples)
+        p50_selection_seconds: percentile(valid.filter_map { _1[:selection_seconds] }, 0.5),
+        **selection(samples), **correctness(samples)
       )
     end
 
-    def selection(valid)
-      { executed: valid.map { _1[:executed] }.minmax, total: valid.map { _1[:total] }.uniq,
-        selected_ratio: valid.filter_map { _1[:selected_ratio] }.minmax,
-        unexecuted_by_tracer: valid.filter_map { _1[:unexecuted] }.max }
+    def selection(samples)
+      {
+        executed: samples.map { _1[:executed] }.minmax, total: samples.map { _1[:total] }.uniq,
+        selected_ratio: samples.filter_map { _1[:selected_ratio] }.minmax,
+        skipped: samples.map { _1[:skipped] }.minmax, lost: samples.map { _1[:lost] }.minmax
+      }
+    end
+
+    def compare_times(cells)
+      complete = cells.select { _1[:valid_samples] == _1[:samples] }
+      baselines = complete.select { _1[:case] == 'plain' }.to_h { |cell| [cell[:variant], cell] }
+      complete.each do |cell|
+        plain = baselines[cell[:variant]]
+        next unless plain && plain[:samples] == cell[:samples] && plain[:p50_seconds].positive?
+
+        cell[:relative_to_plain] = cell[:p50_seconds].fdiv(plain[:p50_seconds])
+        cell[:recording_overhead_seconds] = cell[:p50_seconds] - plain[:p50_seconds] if cell[:case] == 'full'
+      end
+      compare_warm_runs(complete, baselines[nil])
+    end
+
+    def compare_warm_runs(complete, baseline)
+      complete.select { _1[:case] == 'warm' && _1[:relative_to_plain] }.each do |warm|
+        full = complete.find { _1[:case] == 'full' && _1[:tracer] == warm[:tracer] }
+        next unless full && full[:recording_overhead_seconds]
+
+        saving = baseline[:p50_seconds] - warm[:p50_seconds]
+        warm[:break_even_runs] = break_even(full[:recording_overhead_seconds], saving)
+      end
+    end
+
+    def break_even(overhead, saving)
+      return 0 unless overhead.positive?
+      return 'never' unless saving.positive?
+
+      overhead.fdiv(saving).ceil
     end
 
     def correctness(samples)
-      { missed_failures: samples.sum { _1[:missed_failures].to_a.size },
+      failures = samples.sum { _1[:oracle_failures] }
+      detected = samples.sum { _1[:detected_failures] }
+      { oracle_failures: failures, detected_failures: detected,
+        failure_recall: failures.positive? ? detected.fdiv(failures) : nil,
+        missed_failures: samples.sum { _1[:missed_failures].to_a.size },
         status_mismatches: samples.sum { _1[:status_mismatches].to_a.size },
         errors: samples.flat_map { _1[:errors] }.uniq }
     end
 
     def compare(rows)
-      traced = rows.select { |row| row[:tracer] && row[:valid] }
+      traced = rows.select { |row| row[:tracer] && !problem?(row) }
       traced.group_by { |row| row.values_at(:project, :case, :variant) }.map do |(project, kase, variant), samples|
         sets = selections(samples)
         { project: project, case: kase, variant: variant,
@@ -110,26 +150,39 @@ module OSSBenchmark
     end
 
     def project_section(project, cells, info)
-      plain = cells.find { _1[:case] == 'plain' }&.fetch(:p50_seconds)
       lines = ["## #{project}", '']
       if info
         lines << "#{info[:repository]} `#{info[:tag]}` (`#{info[:commit]}`), #{info[:ruby]}, " \
                  "suite `#{info[:suite]}`, runner `#{info.dig(:runner, 'name')}`, " \
                  "#{info[:expected_processes]} RSpec process(es)." << ''
       end
-      lines << '| Case | Tracer | Change | Valid/n | p50 s | p95 s | p50 / plain | Executed / oracle | ' \
-               'Missed failures | p50 peak RSS MiB |' << '|---|---|---|---|---|---|---|---|---|---|'
-      cells.sort_by { [_1[:tracer].to_s, _1[:case], _1[:variant].to_s] }.each { lines << cell_row(_1, plain) }
+      lines << '| Case | Tracer | Variant | Valid/n | p50 s | p95 s | vs RSpec | Recording s | ' \
+               'Selection ms | Break-even |'
+      lines << '|---|---|---|---|---|---|---|---|---|---|'
+      ordered = cells.sort_by { [_1[:tracer].to_s, _1[:case], _1[:variant].to_s] }
+      ordered.each { |cell| lines << timing_row(cell) }
+      lines << '' << '| Case | Tracer | Variant | Executed | Skipped | Lost | Oracle | Missed failures | Recall |'
+      lines << '|---|---|---|---|---|---|---|---|---|'
+      ordered.each { |cell| lines << correctness_row(cell) }
       lines << ''
     end
 
-    def cell_row(cell, plain)
-      relative = plain && cell[:p50_seconds] ? format('%.2fx', cell[:p50_seconds] / plain) : 'n/a'
-      rss = cell[:p50_peak_rss_kib] ? format('%.0f', cell[:p50_peak_rss_kib] / 1024) : 'n/a'
-      executed = "#{cell[:executed].uniq.join('-')} / #{cell[:total].join(',')} (#{ratio(cell[:selected_ratio])})"
-      "| #{cell[:case]} | #{cell[:tracer] || '-'} | #{cell[:variant] || '-'} | " \
-        "#{cell[:valid_samples]}/#{cell[:samples]} | #{seconds(cell[:p50_seconds])} | " \
-        "#{seconds(cell[:p95_seconds])} | #{relative} | #{executed} | #{cell[:missed_failures]} | #{rss} |"
+    def label(cell)
+      "| #{cell[:case]} | #{cell[:tracer] || '-'} | #{cell[:variant] || '-'} |"
+    end
+
+    def timing_row(cell)
+      relative = cell[:relative_to_plain] ? format('%.2fx', cell[:relative_to_plain]) : 'n/a'
+      selection = cell[:p50_selection_seconds] ? format('%.2f', cell[:p50_selection_seconds] * 1000) : 'n/a'
+      "#{label(cell)} #{cell[:valid_samples]}/#{cell[:samples]} | #{seconds(cell[:p50_seconds])} | " \
+        "#{seconds(cell[:p95_seconds])} | #{relative} | #{seconds(cell[:recording_overhead_seconds])} | " \
+        "#{selection} | #{cell.fetch(:break_even_runs, 'n/a')} |"
+    end
+
+    def correctness_row(cell)
+      recall = cell[:failure_recall] ? format('%.1f%%', 100 * cell[:failure_recall]) : 'n/a'
+      counts = cell.values_at(:executed, :skipped, :lost, :total).map { _1.uniq.join('-') }
+      "#{label(cell)} #{counts.join(' | ')} | #{cell[:missed_failures]} | #{recall} |"
     end
 
     def comparison_section(entries)
@@ -158,14 +211,7 @@ module OSSBenchmark
     end
 
     def seconds(value)
-      value ? format('%.1f', value) : 'n/a'
-    end
-
-    def ratio(range)
-      return 'n/a' if range.compact.empty?
-
-      low, high = range.map { |value| format('%.1f%%', value * 100) }
-      low == high ? low : "#{low}-#{high}"
+      value ? format('%.3f', value) : 'n/a'
     end
   end
 end

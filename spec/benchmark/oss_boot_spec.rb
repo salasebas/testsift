@@ -5,6 +5,7 @@ require 'json'
 require 'open3'
 require 'tmpdir'
 require_relative '../../benchmark/oss/boot'
+require_relative '../../benchmark/oss/run'
 
 RSpec.describe OSSBenchmark::Boot, if: RUBY_ENGINE == 'ruby' && RUBY_PLATFORM.match?(/linux|darwin/) do
   let(:root) { Dir.mktmpdir('testsift-oss-boot') }
@@ -41,8 +42,22 @@ RSpec.describe OSSBenchmark::Boot, if: RUBY_ENGINE == 'ruby' && RUBY_PLATFORM.ma
                                                                     [anything, 'failed']))
   end
 
+  def measurements
+    runner = instance_double(OSSBenchmark::Runner, options: {})
+    workspace = instance_double(OSSBenchmark::Workspace, spec: {}, path: root)
+    OSSBenchmark::ProjectRun.new(runner, workspace, root).measurements(root, 'testsift')
+  end
+
+  it 'matches the worker identities to the cache written by the tracer' do
+    telemetry('testsift')
+    expect(measurements).to include(executed: 3, cache_examples: 3, missing_cache_examples: 0,
+                                    processes: [include('failures' => 1)])
+  end
+
   it 'starts the requested tracer before the suite loads' do
     expect(telemetry('testsift')).to include('tracer_started' => true, 'tracer_version' => TestSift::VERSION,
+                                             'selection_seconds' => be_positive,
+                                             'identities' => have_attributes(size: 3),
                                              'examples' => have_attributes(size: 3))
   end
 end

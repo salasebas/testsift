@@ -84,18 +84,25 @@ module OSSBenchmark
       clone
       ([spec.fetch('commit')] + spec.fetch('changes').map { |change| change.fetch('commit') }).each { fetch(_1) }
       verify_tag
-      git('-c', 'advice.detachedHead=false', 'checkout', '--force', '--detach', spec.fetch('commit'))
-      git('clean', '-ffdq')
+      git('-c', 'advice.detachedHead=false', 'checkout', '--detach', spec.fetch('commit'))
       write_excludes
       write_tracer_configs
     end
 
     def clone
-      return if File.directory?(File.join(@path, '.git'))
+      marker = File.join(@path, '.git', 'testsift-oss')
+      if File.exist?(@path)
+        unless File.file?(marker) && File.read(marker) == spec.fetch('repository')
+          raise SetupError, "refusing to reuse #{@path}, choose a fresh --workdir"
+        end
+
+        return verify_clean
+      end
 
       FileUtils.mkdir_p(File.dirname(@path))
       run('git', 'clone', '--filter=blob:none', '--no-checkout', spec.fetch('repository'), @path,
           chdir: File.dirname(@path))
+      File.write(marker, spec.fetch('repository'))
     end
 
     def verify_tag
@@ -133,7 +140,7 @@ module OSSBenchmark
       body = spec.fetch('tracer_config').map { "  #{_1}\n" }.join
       TRACERS.each_value do |tracer|
         File.write(File.join(@path, tracer.fetch(:config)),
-                   "# Written by benchmark/oss/run.rb\n#{tracer.fetch(:constant)}.configure do\n#{body}end\n")
+                   "#{tracer.fetch(:constant)}.configure do\n#{body}end\n")
       end
     end
 
@@ -156,7 +163,10 @@ module OSSBenchmark
       end
       run('bundle', 'install', '--jobs', '8', env: { 'BUNDLE_FROZEN' => 'false' })
       run('bundle', 'check')
-      verify_conservative_lock(benchmark_lock) unless lockfile_replay
+      verify_conservative_lock(benchmark_lock)
+      return unless lockfile_replay && File.read(benchmark_lock) != lockfile_replay
+
+      raise SetupError, "#{name}: Bundler changed the replayed lockfile"
     end
 
     def verify_conservative_lock(benchmark_lock)
