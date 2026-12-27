@@ -115,6 +115,17 @@ tasks:
     cmds:
       - ruby benchmark/evidence/input_fault.rb {{.CLI_ARGS}}
 
+  benchmark:oneshot:check:
+    desc: Verify one-shot attribution, interrupted examples, and coverage ownership
+    cmds:
+      - bundle exec ruby -Ilib benchmark/oneshot/check.rb
+
+  benchmark:oneshot:
+    desc: Compare TestSift collectors with RSpec on Rails and RuboCop, plus GitLab Crystalball on RuboCop
+    deps: [benchmark:bundle:rails, benchmark:oneshot:check]
+    cmds:
+      - ruby benchmark/oneshot/run.rb {{.CLI_ARGS}}
+
   benchmark:oss:
     desc: >-
       Measure plain RSpec, rspec-tracer, and TestSift on the pinned OSS corpus
