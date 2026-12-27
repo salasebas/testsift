@@ -5,11 +5,6 @@
 # with testsift's v2 engine enabled, then mutates specific files
 # and asserts which examples the filter re-runs on the next warm run.
 #
-# Each scenario re-runs the cold cache so residual mutations from
-# prior scenarios can't leak digest state into the next one. The
-# bundle + db setup runs once at suite start; subsequent colds just
-# re-execute the fixture suite.
-#
 # Assertion philosophy
 # --------------------
 # Every scenario asserts on the set of example ids that re-ran (the
@@ -22,6 +17,7 @@
 require 'bundler'
 require 'open3'
 require 'set'
+require 'tmpdir'
 
 require_relative '../support/fixture_bundle_helper'
 
@@ -32,11 +28,6 @@ require_relative '../support/fixture_bundle_helper'
 # narrow_ar_schema_spec.rb via FixtureBundleHelper.
 module RailsAppSpecHelpers
   TRACER_ENV = { 'TESTSIFT' => '1' }.freeze
-  # BUNDLE_FROZEN tells bundler to use the lockfile as-is and skip
-  # the per-`bundle exec` resolve check; saves ~0.5-1s per
-  # subprocess across the 24 cold/warm scenarios. Safe because the
-  # fixture's Gemfile.lock is fully resolved by ensure_bundle_and_db
-  # before any subprocess fires.
   SUBPROCESS_BUNDLE_ENV = { 'BUNDLE_FROZEN' => '1' }.freeze
 
   MUTATION_MARKER = "\n# testsift behavior-matrix mutation marker\n"
@@ -62,13 +53,12 @@ RSpec.describe 'rails_app behavior matrix' do
 
   before(:all) do
     FixtureBundleHelper.ensure_bundle_and_db
-  end
-
-  before do
     FixtureBundleHelper.clear_tracer_state
     out, status = RailsAppSpecHelpers.run_rspec_in_fixture
     raise "cold rspec failed (status=#{status.exitstatus}):\n#{out}" unless status.success?
 
+    @cold_cache = Dir.mktmpdir('testsift-rails')
+    FileUtils.cp_r(File.join(FixtureBundleHelper::CACHE_DIR, '.'), @cold_cache)
     @cold_example_ids = FixtureBundleHelper.load_cache_file('all_examples.json').keys.to_set
     reverse_deps = FixtureBundleHelper.load_cache_file('reverse_dependency.json')
     @show_erb_renderers = reverse_deps.fetch('/app/views/users/show.html.erb', []).to_set
@@ -85,7 +75,13 @@ RSpec.describe 'rails_app behavior matrix' do
     raise 'expected db/schema.rb to have cold dependents' if @schema_dependents.empty?
   end
 
+  before do
+    FixtureBundleHelper.clear_tracer_state
+    FileUtils.cp_r(@cold_cache, FixtureBundleHelper::CACHE_DIR)
+  end
+
   after(:all) do
+    FileUtils.remove_entry(@cold_cache) if @cold_cache
     FixtureBundleHelper.clear_tracer_state
   end
 
