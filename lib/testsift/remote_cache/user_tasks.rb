@@ -222,7 +222,10 @@ module TestSift
       # @api private
       def build_backend(ancestry)
         entry = safe_config(:remote_cache_backend_entry)
-        raise 'no remote_cache_backend configured' if entry.nil?
+        if entry.nil?
+          raise 'no remote_cache_backend configured. ' \
+                'Set TESTSIFT_REMOTE_CACHE_URI and call remote_cache_uri in .testsift'
+        end
 
         name_or_class, user_opts = entry
         klass = resolve_backend_class(name_or_class)
