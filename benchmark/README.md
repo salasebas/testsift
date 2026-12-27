@@ -32,6 +32,7 @@ and explain any threshold change in the PR.
 | Extracted engine | [Report](results/2026-11-04-issue-20/REPORT.md) | [Workloads](evidence/CURRENT_ENGINE.md), [replay](results/2026-11-04-issue-20/REPLAY.md) |
 | Snapshot sharing and filter reuse | [Report](results/2026-11-08-issue-21/REPORT.md) | [Replay](results/2026-11-08-issue-21/REPLAY.md) |
 | Ruby optimizations | [Report](results/2026-11-09-ruby-optimization/REPORT.md) | [Replay](results/2026-11-09-ruby-optimization/REPLAY.md) |
+| OSS suites | [Results](oss/RESULTS.md) | [Run the benchmark](oss/README.md) |
 
 - [Optimization inventory](PERFORMANCE_INVENTORY.md)
 - [Ruby Coverage and Rust assessment](COVERAGE_RUST_RESEARCH.md)
