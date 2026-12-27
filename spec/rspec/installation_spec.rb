@@ -3,7 +3,7 @@
 require 'testsift/rspec/installation'
 
 # rubocop:disable RSpec/MultipleExpectations, RSpec/ExampleLength, RSpec/VerifiedDoubles
-# rubocop:disable RSpec/InstanceVariable, Naming/PredicateMethod, Naming/MethodParameterName
+# rubocop:disable RSpec/InstanceVariable, Naming/MethodParameterName
 RSpec.describe TestSift::RSpec::Installation do
   describe '.install!' do
     let(:fake_runner)   { Class.new }
@@ -103,7 +103,7 @@ RSpec.describe TestSift::RSpec::Installation do
     it 'does not warn when SimpleCov is running (SimpleCov-first is the documented order)' do
       coverage_mod.peek_result = many_files(20)
       simplecov_mod = Module.new do
-        def self.running = true
+        def self.pid = Process.pid
       end
       stub_const('SimpleCov', simplecov_mod)
 
@@ -155,4 +155,4 @@ RSpec.describe TestSift::RSpec::Installation do
   end
 end
 # rubocop:enable RSpec/MultipleExpectations, RSpec/ExampleLength, RSpec/VerifiedDoubles
-# rubocop:enable RSpec/InstanceVariable, Naming/PredicateMethod, Naming/MethodParameterName
+# rubocop:enable RSpec/InstanceVariable, Naming/MethodParameterName

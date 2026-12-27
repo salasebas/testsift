@@ -18,7 +18,11 @@ group :development do
   gem 'rubocop-rake', '0.7.1'
   gem 'rubocop-rspec', '3.10.2'
 
-  gem 'simplecov', '~> 0.22'
+  if Gem::Version.new(RUBY_VERSION) >= Gem::Version.new('3.3')
+    gem 'simplecov', '~> 1.3.3'
+  else
+    gem 'simplecov', '~> 0.22'
+  end
   gem 'sprockets', '~> 4.2'
   gem 'uglifier', '~> 4.2'
   gem 'yard', '~> 0.9'

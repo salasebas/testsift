@@ -23,6 +23,39 @@ RSpec.describe TestSift::Tracker::CoverageAdapter do
     path
   end
 
+  describe '.simplecov_running?' do
+    before do
+      stub_const('SimpleCov', Module.new do
+        def self.pid = Process.pid
+      end)
+      allow(Coverage).to receive(:running?).and_return(true)
+    end
+
+    it 'recognizes the current process while Coverage is running' do
+      expect(described_class.simplecov_running?).to be(true)
+    end
+
+    it 'ignores stopped coverage sessions' do
+      allow(Coverage).to receive(:running?).and_return(false)
+      expect(described_class.simplecov_running?).to be(false)
+    end
+
+    it 'ignores a session inherited from the parent process' do
+      allow(SimpleCov).to receive(:pid).and_return(Process.ppid)
+      expect(described_class.simplecov_running?).to be(false)
+    end
+
+    it 'allows Coverage to run without SimpleCov' do
+      hide_const('SimpleCov')
+      expect(described_class).not_to be_simplecov_running
+    end
+
+    it 'ignores a SimpleCov module without a process ID reader' do
+      stub_const('SimpleCov', Module.new)
+      expect(described_class.simplecov_running?).to be(false)
+    end
+  end
+
   describe '#initialize' do
     it 'rejects invalid modes' do
       expect { described_class.new(root: root, mode: :bogus) }

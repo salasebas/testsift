@@ -30,6 +30,11 @@ module TestSift
       # :auto detects on the first peek by sniffing a value's type.
       MODES = %i[auto array hash].freeze
 
+      def self.simplecov_running?
+        defined?(::SimpleCov) && ::SimpleCov.respond_to?(:pid) &&
+          ::SimpleCov.pid == Process.pid && ::Coverage.running?
+      end
+
       # Internal attribute.
       # @api private
       attr_reader :root, :filters, :mode
