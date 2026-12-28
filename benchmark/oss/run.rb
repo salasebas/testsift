@@ -45,7 +45,7 @@ module OSSBenchmark
     def run
       FileUtils.mkdir_p(@output)
       @gem_source = prepare_testsift
-      @docker_host = local_docker_host
+      @docker_host = OSSBenchmark.local_docker_host
       metadata = base_metadata
       @options.fetch(:projects).each do |name|
         run_project(name, metadata)
@@ -115,15 +115,6 @@ module OSSBenchmark
                     coverage_control: "benchmark preload starts Coverage(#{COVERAGE_MODES}) without a tracer",
                     plain: 'no Coverage' },
         docker: docker_version, **Host.description, projects: {} }.tap { |data| write_json('metadata.json', data) }
-    end
-
-    def local_docker_host
-      output, status = Open3.capture2e('docker', 'context', 'inspect', '--format', '{{.Endpoints.docker.Host}}')
-      return unless status.success? && output.start_with?('unix:///')
-
-      "unix://#{File.realpath(output.strip.delete_prefix('unix://'))}"
-    rescue SystemCallError
-      nil
     end
 
     def docker_version

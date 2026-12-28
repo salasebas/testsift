@@ -1,0 +1,36 @@
+# Each fault lists every example that depends on the edited line.
+constant:
+  path: app/limits.rb
+  from: LOANS = 3
+  to: LOANS = 4
+  breaks: [allows three loans]
+validation:
+  path: app/book.rb
+  from: "maximum: 10"
+  to: "maximum: 3"
+  breaks: [keeps stored books valid]
+validation_removed:
+  path: app/book.rb
+  from: "validates :name, length: { maximum: 10 }"
+  to: ""
+  breaks: [limits the name, rejects a long name]
+association:
+  path: app/book.rb
+  from: "belongs_to :author, optional: true"
+  to: ""
+  breaks: [belongs to an author]
+scope:
+  path: app/book.rb
+  from: order(:name)
+  to: "order(name: :desc)"
+  breaks: [sorts names]
+concern:
+  path: app/publishable.rb
+  from: "validates :state, inclusion: { in: %w[draft live] }"
+  to: ""
+  breaks: [restricts the state, rejects an unknown state]
+base_class:
+  path: app/application_record.rb
+  from: "validates :name, presence: true"
+  to: ""
+  breaks: [requires a name, rejects a blank name]

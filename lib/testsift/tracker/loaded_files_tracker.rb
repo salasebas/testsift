@@ -36,19 +36,24 @@ module TestSift
     #
     # Rationale - why not smarter?
     # ----------------------------
-    # The cheaper alternatives all fail correctness or cost:
-    #   - TracePoint(:class, :c_return) fires on every C method call;
-    #     orders-of-magnitude overhead.
+    # The narrower alternatives all fail correctness or cost. See
+    # benchmark/definition_map/README.md for the measurements.
+    #   - TracePoint(:class) adds no measurable time, but it only maps a
+    #     constant to the files that open it. Expanding each example's
+    #     Coverage delta with that map missed broken examples on RuboCop,
+    #     Mastodon, and Discourse.
+    #   - TracePoint(:c_return) fires on every C method call and slowed
+    #     those suites' examples by 1.2x to 1.8x.
     #   - Ruby-AST scans for constant references are unreliable under
     #     metaprogramming (const_get, send, autoload blocks).
-    #   - Constant-table introspection doesn't tell us which *example*
-    #     used which constant.
+    #   - Constant-table introspection has the same gap as :class. It
+    #     doesn't tell us which *example* used which constant.
     #   - Stack-trace sampling is probabilistic - inappropriate for
     #     cache correctness.
-    # The "loaded set" approach is the cheapest correct solution. Cost:
-    # the test cache is slightly less selective (a lib/constants.rb
-    # change re-runs every example that ran after it loaded rather than
-    # just some subset). Correctness is the win.
+    # The loaded set also covers memoized results and shared setup, which
+    # leave no executed line in the examples that use them. Its cost is
+    # selectivity: an edit to a loaded file re-runs every example that
+    # finished after the file loaded, often the whole suite.
     #
     # Input kind reuse
     # ----------------

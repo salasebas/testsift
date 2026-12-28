@@ -115,6 +115,19 @@ tasks:
     cmds:
       - ruby benchmark/evidence/input_fault.rb {{.CLI_ARGS}}
 
+  benchmark:definitions:check:
+    desc: Compare selection after constant, class-body, concern, and base-class edits on a fixture app
+    deps: [benchmark:bundle:rails]
+    cmds:
+      - ruby benchmark/definition_map/check.rb
+
+  benchmark:definitions:
+    desc: >-
+      Measure TracePoint(:class) definition mapping on one OSS project,
+      e.g. task benchmark:definitions -- --project rubocop
+    cmds:
+      - ruby benchmark/definition_map/run.rb {{.CLI_ARGS}}
+
   benchmark:oss:
     desc: >-
       Measure plain RSpec, rspec-tracer, and TestSift on the pinned OSS corpus

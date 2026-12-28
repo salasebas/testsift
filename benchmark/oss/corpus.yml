@@ -29,6 +29,8 @@ projects:
                spec/rubocop/cop/message_annotator_spec.rb]
       smoke: [spec/rubocop/cop/style/for_spec.rb, spec/rubocop/cop/style/dig_chain_spec.rb,
               spec/rubocop/cop/message_annotator_spec.rb]
+      definitions: [spec/rubocop/cop/naming, spec/rubocop/cop/style/for_spec.rb, spec/rubocop/cop/style/dig_chain_spec.rb,
+                    spec/rubocop/cop/style/redundant_initialize_spec.rb, spec/rubocop/cop/message_annotator_spec.rb]
     changes:
       - name: style_for
         commit: c3b57f1584f2e44a52c8797cc29e1628861fd6c3
@@ -80,6 +82,8 @@ projects:
       full: []
       subset: [spec/lib, spec/models/account_spec.rb, spec/helpers]
       smoke: [spec/lib/search_query_transformer_spec.rb, spec/helpers/settings_helper_spec.rb]
+      definitions: [spec/models/account_spec.rb, spec/requests/api/v1/statuses_spec.rb, spec/requests/accounts_spec.rb,
+                    spec/lib/search_query_transformer_spec.rb, spec/helpers/settings_helper_spec.rb]
     changes:
       - name: search_query_transformer
         commit: 1855e57bfa193ea8d201e64656d071f6fb1a6148
@@ -154,6 +158,8 @@ projects:
       subset: [spec/lib/topics_filter_spec.rb, spec/models/sitemap_spec.rb, spec/requests/sitemap_controller_spec.rb,
                spec/models/topic_spec.rb, spec/lib/archetype_spec.rb, spec/lib/guardian_spec.rb]
       smoke: [spec/lib/topics_filter_spec.rb, spec/models/sitemap_spec.rb]
+      definitions: [spec/lib/topics_filter_spec.rb, spec/models/sitemap_spec.rb, spec/requests/sitemap_controller_spec.rb,
+                    spec/lib/archetype_spec.rb]
     changes:
       - name: topics_filter
         commit: c38b12da3273b0e20ae3fbc132f3d6a2cbd0f8d4

@@ -23,6 +23,15 @@ module OSSBenchmark
 
   class SetupError < StandardError; end
 
+  def self.local_docker_host
+    output, status = Open3.capture2e('docker', 'context', 'inspect', '--format', '{{.Endpoints.docker.Host}}')
+    return unless status.success? && output.start_with?('unix:///')
+
+    "unix://#{File.realpath(output.strip.delete_prefix('unix://'))}"
+  rescue SystemCallError
+    nil
+  end
+
   class Workspace
     SERVICES = File.join(__dir__, 'services.yml')
     SERVICE_LOCK = '/tmp/testsift-oss.lock'

@@ -33,6 +33,7 @@ and explain any threshold change in the PR.
 | Snapshot sharing and filter reuse | [Report](results/2026-11-08-issue-21/REPORT.md) | [Replay](results/2026-11-08-issue-21/REPLAY.md) |
 | Ruby optimizations | [Report](results/2026-11-09-ruby-optimization/REPORT.md) | [Replay](results/2026-11-09-ruby-optimization/REPLAY.md) |
 | OSS suites | [Results](oss/RESULTS.md) | [Run the benchmark](oss/README.md) |
+| Definition mapping | [Decision and measurements](definition_map/README.md) | [Run the comparison](definition_map/README.md#reproduce) |
 
 - [Optimization inventory](PERFORMANCE_INVENTORY.md)
 - [Ruby Coverage and Rust assessment](COVERAGE_RUST_RESEARCH.md)
