@@ -3,6 +3,18 @@
 [![CI](https://github.com/salasebas/testsift/actions/workflows/ci.yml/badge.svg?branch=testsift)](https://github.com/salasebas/testsift/actions/workflows/ci.yml?query=branch%3Atestsift)
 [![Gem version](https://badge.fury.io/rb/testsift.svg)](https://rubygems.org/gems/testsift)
 
+> [!IMPORTANT]
+> TestSift is archived and no longer maintained. Use
+> [gitlab-crystalball](https://gitlab.com/gitlab-org/ruby/gems/crystalball) to
+> select the RSpec examples that a change affects.
+>
+> In our tests on RuboCop, Mastodon, and Discourse, TestSift reran every
+> example we tested for all nine upstream commits we replayed. A prototype with narrower
+> selection detected the same faults as gitlab-crystalball on RuboCop and Mastodon.
+> It did not save enough to justify a second tool. Discourse was not part of that
+> comparison. See the
+> [measurements](https://github.com/salasebas/testsift/blob/ss/resolve-issue-60/benchmark/definition_map/README.md).
+
 Run the RSpec examples affected by your changes.
 
 TestSift records file dependencies for each example. If you edit `lib/cart.rb`,
